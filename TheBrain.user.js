@@ -5,7 +5,7 @@
 // @downloadURL https://raw.githubusercontent.com/hawkmanw/The-Brain/main/TheBrain.user.js
 // @homepageURL https://github.com/hawkmanw/The-Brain
 // @supportURL  https://github.com/hawkmanw/The-Brain/issues
-// @version      6.3.43
+// @version      6.4.0
 // @description A deterministic, evidence-driven stock portfolio advisor for Torn on desktop and TornPDA.
 // @author       Wesley Hawks
 // @license      MIT
@@ -1640,7 +1640,7 @@
         localStorage.setItem(CASH_STORAGE, String(liquidCash));
 
         const strategicSaleLimits = saveStrategicSaleLimits();
-        const strategicTarget = getStrategicTarget();
+        const strategicTarget = saveStrategicTarget();
         activeThinkingStage = -1;
         setAnalysisProgress('Connecting to Torn...', 0);
         const settingsPanel =
@@ -4143,7 +4143,11 @@ ${createBrainHeader()}
 
             cashInput.value = Number(digits).toLocaleString('en-US');
         });
-
+const strategicTargetSelect = document.getElementById('wes-strategic-target');
+strategicTargetSelect?.addEventListener('change', () => {
+    saveStrategicTarget();
+    run();
+});
         document.getElementById('brain-settings-button').onclick = () => {
             const settingsPanel =
                 document.getElementById('brain-settings-panel');
