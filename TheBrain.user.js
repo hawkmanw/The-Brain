@@ -2914,13 +2914,16 @@ ${createBrainHeader()}
                                             <div style="font-weight:700;">TCI Churn Decision — read only</div>
                                             <div style="font-size:11px;opacity:.8;margin:4px 0 8px;">Only scan for TCI acquisition in the final 8 days before maturity. Monetary holdings are evaluated; the existing Strategic Holdings options and non-monetary protections remain untouched. </div>
                                             <div style="margin:6px 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                                                <label for="wes-churn-test-source" style="font-size:11px;">Portfolio test source:</label>
+                                                                                                <label for="wes-churn-test-source" style="font-size:11px;">TCI analysis:</label>
                                                 <select id="wes-churn-test-source" style="font-size:11px;max-width:280px;">
                                                     <option value="live">LIVE — real Torn API</option>
-                                                    <option value="synthetic">SIMULATED — live snapshot + synthetic TCI block</option>
-                                                    <option value="compare">COMPARE — live vs synthetic TCI</option>
-                                                    <option value="roundtrip">ROUND TRIP — funded CHURN IN → OUT</option>
+                                                    <option value="roundtrip">TCI ROUND TRIP — simulation</option>
                                                 </select>
+
+                                                <div>
+                                                    Models funding TCI, capturing the bank benefit, selling TCI, and reoptimizing your portfolio.
+                                                </div>
+
                                             </div>
                                             <div id="wes-churn-test-banner" style="font-size:11px;color:#f5d58a;display:none;">TEST ONLY — synthetic inputs are never saved or used by normal recommendations.</div>
                                             <button type="button" class="torn-btn" id="wes-churn-calc">SCAN ELIGIBLE PORTFOLIO</button>
