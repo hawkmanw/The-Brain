@@ -1330,6 +1330,39 @@
             );
         });
 
+        if (strategicTarget) {
+            const targetCfg = getStockMetadata(strategicTarget);
+            const targetMarket = byAcronym[strategicTarget];
+            const targetOwned = portfolio.holdings[strategicTarget] || 0;
+
+            if (targetCfg?.required && targetMarket?.price) {
+                const targetIncrement =
+                    completedIncrementCount(targetCfg.required, targetOwned) + 1;
+
+                const targetShares =
+                    targetForIncrement(targetCfg.required, targetIncrement);
+
+                const targetNeed =
+                    targetShares - targetOwned;
+
+                const targetCost =
+                    targetNeed * targetMarket.price;
+
+                if (targetNeed > 0 && targetCost <= portfolio.cashRemaining) {
+                    applyPurchase(portfolio, {
+                        acronym: strategicTarget,
+                        name: targetMarket.name,
+                        increment: targetIncrement,
+                        target: targetShares,
+                        need: targetNeed,
+                        cost: targetCost,
+                        yearly: 0,
+                        benefit: targetCfg.description
+                    });
+                }
+            }
+        }        
+
         let opportunities = collectOpportunities(portfolio, byAcronym);
 
         while (true) {
@@ -1830,16 +1863,9 @@
                 stableAnnualImprovement
             });
 
-
-
-
             setAnalysisProgress('Comparing alternatives...', 6);
 
-            const bestOverall = opportunities[0];
-            const strategicTargetMaterialCost =
-                strategicTargetCapital > 0 && bestOverall
-                    ? strategicTargetCapital * bestOverall.roi
-                    : 0;
+            const bestOverall = opportunities[0];    
             const strategicTargetRealizableCost =
                 strategicTarget && unconstrainedIdeal
                     ? Math.max(
@@ -1848,19 +1874,75 @@
                         stableIdeal.idealPortfolio.yearlyIncome
                     )
                     : 0;
-            const strategicTargetCostIsRealizable =
-                strategicTargetRealizableCost > 0;
+            
+            const strategicTargetUnprotectedSells =
+                strategicTarget && unconstrainedIdeal
+                 ? unconstrainedIdeal.netTransactions.sells
+              : [];
 
-            const strategicTargetDisplayCost =
-                strategicTargetCostIsRealizable
-                    ? strategicTargetRealizableCost
-                    : strategicTargetMaterialCost;
+            const strategicTargetUnprotectedBuys =
+                strategicTarget && unconstrainedIdeal
+              ? unconstrainedIdeal.netTransactions.buys
+               : [];
 
+            const strategicTargetHasRealizableRebalance =
+                strategicTargetRealizableCost > 0 &&
+             (
+                strategicTargetUnprotectedSells.length > 0 ||
+                strategicTargetUnprotectedBuys.length > 0
+            );
+
+            const strategicTargetUnprotectedSellText =
+                strategicTargetUnprotectedSells.length
+                    ? strategicTargetUnprotectedSells
+                        .map(sell =>
+                            `${sell.shares.toLocaleString()} ${sell.acronym}`
+                        )
+                        .join('; ')
+                    : 'None';
+
+            const strategicTargetUnprotectedBuyText =
+                strategicTargetUnprotectedBuys.length
+                    ? strategicTargetUnprotectedBuys
+                        .map(buy =>
+                            `${buy.shares.toLocaleString()} ${buy.acronym}`
+                        )
+                        .join('; ')
+                    : 'None';
+                       
 
             const strategicTargetRequiredShares =
                 strategicTarget
                     ? Number(getStockMetadata(strategicTarget)?.required || 0)
                     : 0;
+
+            const strategicTargetCompletedIncrements =
+                strategicTargetRequiredShares > 0
+                    ? completedIncrementCount(
+                        strategicTargetRequiredShares,
+                        strategicTargetShares
+                    )
+                    : 0;
+
+            const strategicTargetNextIncrement =
+                strategicTargetCompletedIncrements + 1;
+
+            const strategicTargetNextTarget =
+                strategicTargetRequiredShares > 0
+                    ? targetForIncrement(
+                        strategicTargetRequiredShares,
+                        strategicTargetNextIncrement
+                    )
+                    : 0;
+
+            const strategicTargetSharesNeeded =
+                Math.max(
+                    0,
+                    strategicTargetNextTarget - strategicTargetShares
+                );
+
+            const strategicTargetCompletionCost =
+                strategicTargetSharesNeeded * strategicTargetPrice;
 
 
 
@@ -1870,6 +1952,10 @@
 
             const stableSells = stableIdeal.netTransactions.sells;
             const stableBuys = stableIdeal.netTransactions.buys;
+            const strategicTargetBuy =
+                strategicTarget
+                    ? stableBuys.find(buy => buy.acronym === strategicTarget)
+                    : null;            
             const purchaseOrder = new Map();
 
             stableIdeal.idealPortfolio.purchases.forEach((purchase, index) => {
@@ -1900,6 +1986,24 @@
             });
 
             if (
+                strategicTarget &&
+                strategicTargetCompletionCost > preliminaryCapital
+            ) {
+                recommendationState = BrainState.KEEP_SAVING;
+                headerAction = 'SAVE FOR';
+                headerTarget = strategicTarget;
+
+            } else if (strategicTargetBuy && stableSells.length) {
+                recommendationState = BrainState.REBALANCE_RECOMMENDATION;
+                headerAction = 'REBALANCE';
+                headerTarget = strategicTarget;
+
+            } else if (strategicTargetBuy) {
+                recommendationState = BrainState.BUY_RECOMMENDATION;
+                headerAction = 'BUY';
+                headerTarget = strategicTarget;
+
+            } else if (
                 stableSells.length &&
                 stableBuys.length &&
                 stableAnnualImprovement > 0
@@ -1935,11 +2039,10 @@
                 details: {}
             };
 
-
             let advisorWidget = '';
             let strategicTargetWidget = '';
 
-            if (strategicTarget && strategicTargetShares > 0) {
+            if (strategicTarget) {
                 const targetMetadata = getStockMetadata(strategicTarget);
 
                 strategicTargetWidget = `
@@ -1954,33 +2057,63 @@
             </div>
 
             <div>
-                Progress:
-                ${strategicTargetShares.toLocaleString()}
-                /
-                ${strategicTargetRequiredShares.toLocaleString()}
-                shares
-            </div>
+    Progress toward next block:
+    ${strategicTargetShares.toLocaleString()}
+    /
+    ${strategicTargetNextTarget.toLocaleString()}
+    shares
+</div>
+
+<div>
+    Shares needed:
+    ${strategicTargetSharesNeeded.toLocaleString()}
+</div>
+
+<div>
+    Estimated cost to complete:
+    ${money(strategicTargetCompletionCost)}
+</div>
 
             <div>
                 Capital currently protected:
                 ${money(strategicTargetCapital)}
             </div>
 
-            <div>
-    ${strategicTargetCostIsRealizable
-                        ? 'Optimized annual opportunity cost:'
-                        : 'Estimated marginal opportunity cost:'}
-    ${money(strategicTargetDisplayCost)}
-</div>
+           ${strategicTargetHasRealizableRebalance
+    ? `
+        <div>
+            Optimized annual opportunity cost:
+            ${money(strategicTargetRealizableCost)}/year
+        </div>
 
-<div style="font-size:12px;opacity:.75;margin-top:6px;">
-    ${strategicTargetCostIsRealizable
-                        ? `Calculated by comparing the protected portfolio with Brain's optimized measurable-reward portfolio.`
-                        : `Based on the current ${bestOverall?.acronym || 'best measurable'} monetary/item-reward ROI. Protected capital is not currently sufficient to produce a different complete-block portfolio.`
-                    }
-    ${targetMetadata?.description || strategicTarget}
-    is not assigned a monetary value.
-</div>
+        <div>
+            If protection were removed:
+        </div>
+
+        <div>
+            SELL: ${strategicTargetUnprotectedSellText}
+        </div>
+
+        <div>
+            BUY: ${strategicTargetUnprotectedBuyText}
+        </div>
+
+        <div>
+            ${targetMetadata?.description || strategicTarget}
+            is not assigned a monetary value.
+        </div>
+    `
+    : `
+        <div>
+            Protecting this target does not currently prevent a better realizable portfolio.
+        </div>
+
+        <div>
+            ${targetMetadata?.description || strategicTarget}
+            is not assigned a monetary value.
+        </div>
+    `
+}
         </div>
     `;
             }
