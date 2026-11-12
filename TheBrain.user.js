@@ -37,24 +37,24 @@
     ===============================================================================
     The Brain Charter
     ===============================================================================
-  
+
     Mission
     -------
     Determine the mathematically optimal Torn stock portfolio using current market
     conditions, then recommend the sequence of actions that most improves the user's
     portfolio toward that optimum.
-  
+
     Core Assumption
     ---------------
     The current portfolio is treated as a starting point,
     not as the desired destination.
-  
+
     Brain first determines the portfolio it would build if starting from scratch
     using today's market conditions and available capital.
-  
+
     Every recommendation is then evaluated by how much it moves the current
     portfolio toward that optimal portfolio.
-  
+
     Guiding Principles
     ------------------
     • Optimization Engine, not Reporter.
@@ -69,80 +69,80 @@
     • Human judgment remains part of the process.
     • Remove redundant presentation before adding features.
     • One logical improvement per checkpoint.
-  
+
     Non-Goals
     ---------
     • Strategic stock benefits are acknowledged but are not assigned speculative dollar values.
-  
+
     • Do not optimize for every possible play style.
-  
+
     • Do not hide assumptions from the user.
-  
+
     • When trade-offs cannot be measured objectively,
       Brain informs the user rather than deciding for them.
-  
+
     ────────────────────────────────────────────────────
-  
+
      The Brain Design Charter:
-  
+
      The Brain's uniqueness comes from its intelligence, not its appearance.
-  
+
      The Brain thinks once. Everything else is presentation.
-  
+
      The Brain exists to help players make better decisions.
-  
+
      It answers one question:
-  
+
          "What should I do next?"
-  
+
      The Brain reasons first. Presentation follows.
-  
+
      The Brain speaks with one voice.
-  
+
      The Brain reveals one thought at a time.
-  
+
      The Brain speaks in plain language.
-  
+
      It recommends actions using words every Torn player can understand.
-  
+
      Financial terminology is used only when it improves understanding.
-  
+
      Operation Chameleon Discovery:
      The Brain began life as a Torn widget. The Brain is not a widget. The widget is merely how The Brain speaks.
-  
+
      Whenever practical, the Brain is constructed from Torn's native UI components rather than recreating them. Appearance is inherited as a consequence.
      Prefer inheriting Torn's presentation over defining our own.
-  
+
      Every new feature should make at least one existing piece of code simpler.
-  
+
      The Brain speaks through a single interface.
-  
+
      Before analysis, it welcomes the user.
-  
+
      After analysis, it presents a recommendation,
      explains its reasoning,
      and provides supporting evidence.
-  
+
      There is only one Brain.
-  
+
      The Brain thinks once. The Brain speaks once.
-  
+
      Only one box. One box to rule them all.
-  
+
      Colors represent actions:
-  
+
      🟢 KEEP SAVING
      🟠 REBALANCE
      🔵 BUY
      🔴 ERROR
-  
+
      Evidence supports the recommendation.
      It never competes with it.
-  
+
      The Brain never asks the player to read more than they need to make the next good decision.
-  
+
      Occam's Razor
-  
+
      Prefer removing code over adding code.
      Prefer composing native Torn components over
      recreating them.
@@ -161,25 +161,359 @@
     const STOCK_SALE_FEE_RATE = 0.001;
     // Pure owned-TCI comparison shared by live Why? and offline diagnostics.
     // Screening only: never changes optimizer decisions or strategic settings.
-    const evaluateOwnedTciSale = ({shares, required, blockValue, annualBonus,
-        strategicTarget, liquidCash, opportunities, feeRate=STOCK_SALE_FEE_RATE}) => {
+    const tciWindowDecision = (days, ownsBlock = false) => {
+        if (ownsBlock) return 'OWNED_REVIEW';
+        if (!Number.isFinite(days) || days < 0) return 'UNAVAILABLE';
+        if (days > 8) return 'WAIT';
+        if (days < 7) return 'TOO_LATE';
+        return 'EVALUATE';
+    };
+    const churnPayments = (first, period, horizon) => first > horizon ? 0 : Math.floor((horizon - first + 1e-8) / period) + 1;
+    const churnEventDifference = (cfg, horizon, away) => {
+        // Increments are independently eligible; their dividend deliveries
+        // share a ticker-level calendar while any original increment remains.
+        // Selling all blocks ends that calendar. Repurchase at `away` starts
+        // a new calendar, and any purchased block must qualify for `cfg.days`.
+        // This compares scheduled PAYOUT EVENTS rather than elapsed days.
+        // READY is modeled as collected just before the hypothetical sale.
+        const b = cfg.liveBonus;
+        const sold = cfg.soldIncrements ?? cfg.increment;
+        // Owned benefit thresholds and *currently activated* increments are
+        // independent. A recent buy may complete a share block without adding
+        // to Torn's next payout quantity. Do not reject that valid state.
+        if (!b || b.frequency !== cfg.days ||
+            !Number.isFinite(b.daysLeft) || b.daysLeft < 0 ||
+            !Number.isInteger(b.increment) || b.increment < 0 ||
+            !Number.isInteger(cfg.increment) || b.increment > cfg.increment ||
+            !Number.isInteger(sold) || sold < 1 || sold > cfg.increment ||
+            !(cfg.days > 0)) return null;
+        const firstHoldPayout = b.available ? cfg.days : b.daysLeft;
+        if (firstHoldPayout < 1) return null;
+        const holdEvents = churnPayments(firstHoldPayout, cfg.days, horizon);
+        const qualifiesAt = away + cfg.days;
+        const retained = cfg.increment - sold;
+        // Retained blocks keep paying normally. Restored blocks join the
+        // original synchronized payout dates after their full qualification.
+        // When no block remains, repurchasing starts an entirely new clock.
+        const firstRestoredPayout = retained > 0
+            ? firstHoldPayout + Math.max(0, Math.ceil((qualifiesAt - firstHoldPayout - 1e-8) / cfg.days)) * cfg.days
+            : qualifiesAt;
+        const churnEvents = churnPayments(firstRestoredPayout, cfg.days, horizon);
+        const deferredEvents = holdEvents - churnEvents;
+        // A single ticker payout calendar governs every eligible increment.
+        // Charge only scheduled event opportunities displaced by selling
+        // these increments and repurchasing them at `away`.
+        // For an already-owned increment not yet activated, the API reveals
+        // the currently active count, not its historical purchase date.
+        // Treat the calendar count as a CONSERVATIVE UPPER BOUND for that
+        // increment's missed payouts relative to doing nothing; never
+        // add an arbitrary three-payout penalty or claim exact lost income.
+        const pendingIncrements = cfg.increment - b.increment;
+        return {
+            holdEvents, churnEvents, deferredEvents,
+            chargedEvents: deferredEvents,
+            allowanceUsed: false,
+            retainedIncrements: retained, soldIncrements: sold,
+            activeIncrements: b.increment, pendingIncrements,
+            payoutEstimate: pendingIncrements > 0,
+            firstRestoredPayout,
+            difference: deferredEvents * cfg.payout * sold
+        };
+    };
+    const churnPayoutLossBounds = (holding, horizon, saleDay) => {
+        const ev = churnEventDifference(holding, horizon, saleDay);
+
+        if (
+            !ev ||
+            !Number.isFinite(ev.deferredEvents) ||
+            ev.deferredEvents < 0 ||
+            !(Number.isFinite(holding.payout) && holding.payout >= 0)
+        ) return null;
+
+        const pending = Math.max(
+            0,
+            holding.increment - holding.liveBonus.increment
+        );
+
+        const affected =
+            holding.soldIncrements ?? holding.increment;
+
+        const certainlyActive =
+            Math.max(0, affected - pending);
+
+        const minimum =
+            ev.deferredEvents * certainlyActive * holding.payout;
+
+        const maximum =
+            ev.deferredEvents * affected * holding.payout;
+
+        return {
+            symbol: holding.symbol,
+            events: ev.deferredEvents,
+            affected,
+            pending,
+            minimum,
+            maximum,
+            estimate: maximum
+        };
+    };
+    const tciFundingOutcome = (results) => {
+        if (!results?.length) return 'UNFUNDED';
+        return results[0].net > 0 ? 'POTENTIAL_ADVANTAGE' : 'UNPROFITABLE';
+    };
+    async function readLivePayoutEvidence(apiKey, idToAcronym) {
+        const bonusBySymbol = new Map();
+
+        try {
+            const result = await api(
+                `https://api.torn.com/v2/user/stocks?key=${encodeURIComponent(apiKey)}`,
+                {
+                    label: 'Stock benefit countdowns',
+                    timeoutMs: API_TIMEOUTS.portfolio
+                }
+            );
+
+            const stockEntries =
+                Array.isArray(result?.data?.stocks)
+                    ? result.data.stocks
+                    : [];
+
+            for (const item of stockEntries) {
+                const symbol = idToAcronym[Number(item.id)];
+                const b = item.bonus;
+
+                if (!symbol || !b) continue;
+
+                const frequency = Number(b.frequency);
+                const progress = Number(b.progress);
+
+                if (
+                    !(frequency > 0) ||
+                    !Number.isFinite(progress) ||
+                    progress < 0 ||
+                    progress > frequency
+                ) {
+                    continue;
+                }
+
+                bonusBySymbol.set(symbol, {
+                    frequency,
+                    progress,
+                    available: b.available === true,
+                    increment: Number(b.increment),
+                    daysLeft:
+                        b.available === true
+                            ? 0
+                            : Math.max(0, frequency - progress)
+                });
+            }
+
+            return {
+                bonusBySymbol,
+                status:
+                    `${bonusBySymbol.size} current payout countdown(s) received from Torn API v2.`
+            };
+        } catch (error) {
+            return {
+                bonusBySymbol,
+                status:
+                    `Payout countdown request failed (${String(
+                        error?.message || 'unknown error'
+                    )}); no dates were inferred.`
+            };
+        }
+    }
+    function buildTciFundingCandidates({
+        owned,
+        byAcronym,
+        v2BonusBySymbol
+    }) {
+        const eligible = [];
+        const unknown = [];
+
+        for (const [symbol, shares] of Object.entries(owned)) {
+            const cfg = STOCKS[symbol];
+
+            if (!cfg || !['market', 'cash'].includes(cfg.rewardType)) {
+                continue;
+            }
+
+            const price = Number(byAcronym[symbol]?.price);
+            const reward = rewardValueState(symbol, cfg);
+            const completedShares = completedTarget(cfg.required, shares);
+
+            // Never liquidate partial/extra shares in this test: doing so risks
+            // double-counting progress across Torn's escalating benefit blocks.
+            if (
+                !(price > 0) ||
+                completedShares !== shares ||
+                !(cfg.days > 0) ||
+                reward.status !== RewardValueStatus.KNOWN ||
+                !(reward.value >= 0)
+            ) {
+                unknown.push(
+                    symbol +
+                    ' (price, complete-block structure or payout value unknown)'
+                );
+                continue;
+            }
+
+            const liveBonus = v2BonusBySymbol.get(symbol) || null;
+            const completedIncrements =
+                completedIncrementCount(cfg.required, shares);
+
+            if (!liveBonus) {
+                unknown.push(symbol + ' (live payout countdown unavailable)');
+                continue;
+            }
+
+            if (
+                liveBonus.frequency !== cfg.days ||
+                !Number.isFinite(liveBonus.daysLeft) ||
+                liveBonus.daysLeft < 0
+            ) {
+                unknown.push(symbol + ' (invalid live payout cycle)');
+                continue;
+            }
+
+            if (
+                !Number.isInteger(liveBonus.increment) ||
+                liveBonus.increment < 0 ||
+                liveBonus.increment > completedIncrements
+            ) {
+                unknown.push(
+                    symbol +
+                    ' (API active increment ' +
+                    String(liveBonus.increment) +
+                    ' exceeds ' +
+                    completedIncrements +
+                    ' owned benefit thresholds, or is invalid)'
+                );
+                continue;
+            }
+
+            // Sell highest completed increments first; retain lower blocks.
+            // Remaining increments preserve their ticker payout calendar.
+            // Only repurchased increments requalify; a full liquidation
+            // starts a new payout calendar after repurchase.
+            for (
+                let blocksToSell = 1;
+                blocksToSell <= completedIncrements;
+                blocksToSell++
+            ) {
+                const firstRemoved =
+                    completedIncrements - blocksToSell + 1;
+
+                let soldShares = 0;
+
+                for (
+                    let inc = firstRemoved;
+                    inc <= completedIncrements;
+                    inc++
+                ) {
+                    soldShares += blockSize(cfg.required, inc);
+                }
+
+                eligible.push({
+                    symbol,
+                    shares: soldShares,
+                    days: cfg.days,
+                    payout: reward.value,
+                    increment: completedIncrements,
+                    soldIncrements: blocksToSell,
+                    liveBonus,
+                    value: soldShares * price,
+                    proceeds:
+                        soldShares *
+                        price *
+                        (1 - STOCK_SALE_FEE_RATE),
+                    timingBound:
+                        'retained increments preserve payout schedule; sold increments requalify'
+                });
+            }
+        }
+
+        return { eligible, unknown };
+    }
+    const evaluateTciFunding = ({ eligible, cash, tciCost, bonus, duration,
+        daysToMaturity, tciSaleValue = tciCost, feeRate = STOCK_SALE_FEE_RATE }) => {
+        if (!(tciCost > 0 && bonus >= 0 && duration > 0) ||
+            !Number.isFinite(daysToMaturity) || daysToMaturity < 0 ||
+            !Number.isFinite(cash) || cash < 0) return [];
+        const grouped = new Map();
+        for (const option of eligible) {
+            const group = option.symbol;
+            if (!grouped.has(group)) grouped.set(group, []);
+            grouped.get(group).push(option);
+        }
+        const groups = [...grouped.values()];
+        // A strict upper bound ensures a large portfolio never freezes Firefox.
+        let combinations = 1;
+        for (const options of groups) {
+            combinations *= options.length + 1;
+            if (combinations > 262144) return [];
+        }
+        const saleTciDay = daysToMaturity + 1;
+        const bonusPayableDay = daysToMaturity + duration;
+        const results = [];
+        const picked = [];
+        const score = () => {
+            const proceeds = picked.reduce((v, c) => v + c.value * (1 - feeRate), 0);
+            if (proceeds + cash + 1e-6 < tciCost) return;
+            const buyback = picked.reduce((v, c) => v + c.value, 0);
+            const remainingAfterPurchase = cash + proceeds - tciCost;
+            const afterTciSale = remainingAfterPurchase + tciSaleValue * (1 - feeRate);
+            if (afterTciSale + 1e-6 < buyback) return;
+            const lostBenefits = picked.reduce((sum, c) => {
+                const ev = churnEventDifference(c, bonusPayableDay, saleTciDay);
+                return sum + (ev ? ev.difference : Infinity);
+            }, 0);
+            if (!Number.isFinite(lostBenefits)) return;
+            const feeOnFundingSales = picked.reduce((sum, c) => sum + c.value * feeRate, 0);
+            const feeOnTciSale = tciSaleValue * feeRate;
+            const fees = feeOnFundingSales + feeOnTciSale;
+            const totalChurnCost = lostBenefits + fees;
+            const net = bonus - totalChurnCost;
+            results.push({
+                picked: [...picked], net, totalChurnCost,
+                breakEvenBankBonus: totalChurnCost, lostBenefits, fees,
+                feeOnFundingSales, feeOnTciSale, proceeds, buyback,
+                remainingAfterPurchase, afterTciSale, cushion: Math.max(0, net),
+                liquidAfterRepurchase: afterTciSale - buyback
+            });
+        };
+        const search = i => {
+            if (i === groups.length) { score(); return; }
+            search(i + 1); // do not sell this holding
+            for (const option of groups[i]) {
+                picked.push(option);
+                search(i + 1);
+                picked.pop();
+            }
+        };
+        search(0);
+        results.sort((a, b) => b.net - a.net || a.picked.length - b.picked.length);
+        return results;
+    };
+    const evaluateOwnedTciSale = ({ shares, required, blockValue, annualBonus, liquidCash, opportunities, feeRate = STOCK_SALE_FEE_RATE }) => {
         const ownsBlock = shares >= required;
-        const saleCash = blockValue * (1-feeRate);
-        if (!ownsBlock) return {status:'NOT_OWNED',saleCash};
-        if (strategicTarget === 'TCI') return {status:'PROTECTED',saleCash};
+        const saleCash = blockValue * (1 - feeRate);
+        if (!ownsBlock) return { status: 'NOT_OWNED', saleCash };
         if (!Number.isFinite(annualBonus) || annualBonus < 0)
-            return {status:'UNKNOWN_BONUS',saleCash};
+            return { status: 'UNKNOWN_BONUS', saleCash };
         const candidates = opportunities.filter(o => o.acronym !== 'TCI' &&
             Number.isFinite(o.cost) && o.cost > 0 &&
             Number.isFinite(o.yearly) && o.yearly > 0 &&
             o.cost <= saleCash + liquidCash);
         const replacement = candidates.length
-            ? candidates.reduce((best,o)=>!best || o.yearly > best.yearly ? o : best,null)
+            ? candidates.reduce((best, o) => !best || o.yearly > best.yearly ? o : best, null)
             : null;
-        if (!replacement) return {status:'NO_REPLACEMENT',saleCash};
+        if (!replacement) return { status: 'NO_REPLACEMENT', saleCash };
         const improvement = replacement.yearly - annualBonus;
-        return {status:improvement>0?'REVIEW_SELL':'HOLD',saleCash,
-            replacement,improvement,saleFee:blockValue*feeRate};
+        return {
+            status: improvement > 0 ? 'REVIEW_SELL' : 'HOLD', saleCash,
+            replacement, improvement, saleFee: blockValue * feeRate
+        };
     };
     // Evaluate all complete, objectively valued reward blocks in the finished
     // holdings. Unlike idealPortfolio.yearlyIncome (which counts builder purchases),
@@ -200,80 +534,81 @@
             }
             total += count * yearly;
         }
-        return {annualIncome:unavailable.length ? null : total, unavailable};
+        return { annualIncome: unavailable.length ? null : total, unavailable };
     }
     // Named phases are intentionally separate from bank-sale authorization.
     const TciChurnPhase = Object.freeze({ IN: 'CHURN_IN', OUT: 'CHURN_OUT' });
     // Complete-portfolio TCI sale scenario. It uses the same stable optimizer as
     // ordinary recommendations, rather than selecting a single high-ROI block.
-    // Read-only until real-account verification proves the comparison safe.
-    function evaluateTciIntegratedPortfolio({owned, liquidCash, byAcronym,
+
+    function evaluateTciIntegratedPortfolio({ owned, liquidCash, byAcronym,
         strategicSaleLimits, strategicTarget, annualBonus, bankDaysLeft,
-        buildStable=buildStableIdealPortfolio}) {
+        buildStable = buildStableIdealPortfolio }) {
         const required = STOCKS.TCI.required;
         const shares = Number(owned.TCI || 0);
         const price = Number(byAcronym.TCI?.price);
-        if (shares !== required) return {status:'NOT_ONE_BLOCK'};
-        if (strategicTarget === 'TCI') return {status:'PROTECTED'};
+        if (shares !== required) return { status: 'NOT_ONE_BLOCK' };
         if (!Number.isFinite(annualBonus) || annualBonus < 0 ||
             !Number.isFinite(price) || price <= 0 ||
             !Number.isFinite(Number(liquidCash)) || liquidCash < 0)
-            return {status:'MISSING_EVIDENCE',reason:'Invalid simulation input(s): '+[!Number.isFinite(annualBonus)||annualBonus<0?'annual TCI bonus':null,!Number.isFinite(price)||price<=0?'live TCI price':null,!Number.isFinite(Number(liquidCash))||liquidCash<0?'liquid cash':null].filter(Boolean).join(', ')+'.'};
-        if (!Number.isFinite(bankDaysLeft)) return {status:'MISSING_EVIDENCE',reason:'Bank maturity countdown is unavailable.'};
-        if (bankDaysLeft <= 8) return {status:'BANK_WINDOW_PROTECTED'};
+            return { status: 'MISSING_EVIDENCE', reason: 'Invalid simulation input(s): ' + [!Number.isFinite(annualBonus) || annualBonus < 0 ? 'annual TCI bonus' : null, !Number.isFinite(price) || price <= 0 ? 'live TCI price' : null, !Number.isFinite(Number(liquidCash)) || liquidCash < 0 ? 'liquid cash' : null].filter(Boolean).join(', ') + '.' };
+        if (!Number.isFinite(bankDaysLeft)) return { status: 'MISSING_EVIDENCE', reason: 'Bank maturity countdown is unavailable.' };
+        if (bankDaysLeft <= 8) return { status: 'BANK_WINDOW_PROTECTED' };
         const gross = required * price;
         const fee = gross * STOCK_SALE_FEE_RATE;
         const net = gross - fee;
         // Compare fully optimized portfolios, using identical assumptions and
         // protecting Strategic Holdings in both scenarios.
-        const keep = buildStable(liquidCash,owned,byAcronym,
-            strategicSaleLimits,strategicTarget);
-        const soldOwned = {...owned,TCI:0};
-        const sold = buildStable(liquidCash+net,soldOwned,byAcronym,
-            strategicSaleLimits,strategicTarget);
+        const keep = buildStable(liquidCash, owned, byAcronym,
+            strategicSaleLimits, strategicTarget);
+        const soldOwned = { ...owned, TCI: 0 };
+        const sold = buildStable(liquidCash + net, soldOwned, byAcronym,
+            strategicSaleLimits, strategicTarget);
         const keepValuation = buildStable === buildStableIdealPortfolio
-            ? calculatePortfolioAnnualIncome(keep?.idealPortfolio?.holdings,byAcronym)
-            : {annualIncome:keep?.idealPortfolio?.yearlyIncome,unavailable:[]};
+            ? calculatePortfolioAnnualIncome(keep?.idealPortfolio?.holdings, byAcronym)
+            : { annualIncome: keep?.idealPortfolio?.yearlyIncome, unavailable: [] };
         const sellValuation = buildStable === buildStableIdealPortfolio
-            ? calculatePortfolioAnnualIncome(sold?.idealPortfolio?.holdings,byAcronym)
-            : {annualIncome:sold?.idealPortfolio?.yearlyIncome,unavailable:[]};
+            ? calculatePortfolioAnnualIncome(sold?.idealPortfolio?.holdings, byAcronym)
+            : { annualIncome: sold?.idealPortfolio?.yearlyIncome, unavailable: [] };
         const keepIncome = keepValuation.annualIncome;
         const sellIncome = sellValuation.annualIncome;
-        if (![keepIncome,sellIncome].every(Number.isFinite))
-            return {status:'MISSING_EVIDENCE',reason:'Incomplete reward valuation for: '+
-                [...new Set([...keepValuation.unavailable,...sellValuation.unavailable])].join(', ')};
+        if (![keepIncome, sellIncome].every(Number.isFinite))
+            return {
+                status: 'MISSING_EVIDENCE', reason: 'Incomplete reward valuation for: ' +
+                    [...new Set([...keepValuation.unavailable, ...sellValuation.unavailable])].join(', ')
+            };
         // Annualized comparison only, for already-owned permanent TCI.
         // Stock price slippage, collection delays,
         // activation timing and future bank rates can change realized outcomes.
         const improvement = sellIncome - (keepIncome + annualBonus);
         // Reconstruct transactions against REAL holdings so the TCI sale and its
         // fee are included, not quietly omitted by the TCI=0 test scenario.
-        const actualTransactions = buildNetTransactions(owned,sold.idealPortfolio.holdings,byAcronym);
+        const actualTransactions = buildNetTransactions(owned, sold.idealPortfolio.holdings, byAcronym);
         const actualBuys = actualTransactions.buys;
         const actualSells = actualTransactions.sells;
-        const tciSale = actualSells.find(x=>x.acronym==='TCI' && x.shares===required);
-        const purchaseCost = actualBuys.reduce((total,b)=>total+Number(b.cost||0),0);
-        const saleProceeds = actualSells.reduce((total,s)=>total+Number(s.netValue||0),0);
+        const tciSale = actualSells.find(x => x.acronym === 'TCI' && x.shares === required);
+        const purchaseCost = actualBuys.reduce((total, b) => total + Number(b.cost || 0), 0);
+        const saleProceeds = actualSells.reduce((total, s) => total + Number(s.netValue || 0), 0);
         const leftover = Number(sold.idealPortfolio.cashRemaining);
-        const availableCapital = Number(liquidCash)+saleProceeds;
+        const availableCapital = Number(liquidCash) + saleProceeds;
         if (!tciSale || !Number.isFinite(purchaseCost) || !Number.isFinite(leftover) ||
             leftover < -0.01 || !Number.isFinite(availableCapital) ||
             purchaseCost > availableCapital + 0.01 ||
-            Math.abs((availableCapital-purchaseCost)-leftover) > Math.max(1,availableCapital*0.000001))
-            return {status:'UNFUNDED'};
-        return {status:improvement>0?'REVIEW_SELL':'HOLD',
-            improvement,gross,fee,net,keepIncome:keepIncome+annualBonus,
-            sellIncome,purchaseCost,remainingCash:leftover,
-            transactions:actualTransactions,
-            sellTickers:actualSells.map(s=>s.acronym),
-            buyTickers:actualBuys.map(b=>b.acronym)};
+            Math.abs((availableCapital - purchaseCost) - leftover) > Math.max(1, availableCapital * 0.000001))
+            return { status: 'UNFUNDED' };
+        return {
+            status: improvement > 0 ? 'REVIEW_SELL' : 'HOLD',
+            improvement, gross, fee, net, keepIncome: keepIncome + annualBonus,
+            sellIncome, purchaseCost, remainingCash: leftover,
+            transactions: actualTransactions,
+            sellTickers: actualSells.map(s => s.acronym),
+            buyTickers: actualBuys.map(b => b.acronym)
+        };
     }
-    // Final read-only recommendation gate. This does NOT promote a shadow
-    // portfolio comparison to the live optimizer. Actual TCI SELL remains
-    // disabled until verified bank and transaction timing can be applied.
+
     function assessTciRebalanceGate(review) {
         if (!review || typeof review.status !== 'string') return 'INSUFFICIENT_EVIDENCE';
-        if (review.status === 'PROTECTED' || review.status === 'BANK_WINDOW_PROTECTED')
+        if (review.status === 'BANK_WINDOW_PROTECTED')
             return 'PROTECTED';
         if (review.status === 'NOT_ONE_BLOCK') return 'NOT_APPLICABLE';
         if (review.status === 'MISSING_EVIDENCE' || review.status === 'UNFUNDED')
@@ -297,11 +632,32 @@
             !Number.isFinite(review.gross) || review.gross <= 0) return false;
         const tx = review.transactions;
         if (!tx || !Array.isArray(tx.sells) || !Array.isArray(tx.buys) ||
-            !tx.sells.some(s=>s.acronym==='TCI' && s.shares===required) ||
+            !tx.sells.some(s => s.acronym === 'TCI' && s.shares === required) ||
             !tx.buys.length) return false;
         // Compare against doing nothing; fees are already in net sale proceeds.
         // A zero improvement is HOLD. Do not create a fabricated profit floor.
         return review.improvement > 0 && review.sellIncome > baselineAnnual;
+    }
+    function authorizeLiveTciBuy(windowState, fundingReview) {
+        if (windowState !== 'EVALUATE') return false;
+
+        if (!fundingReview) return false;
+
+        if (fundingReview.outcome !== 'POTENTIAL_ADVANTAGE') {
+            return false;
+        }
+
+        const best = fundingReview.results?.[0];
+
+        if (
+            !best ||
+            !Number.isFinite(best.net) ||
+            best.net <= 0
+        ) {
+            return false;
+        }
+
+        return true;
     }
     const API_TIMEOUTS = Object.freeze({
         stocks: 10000,
@@ -439,9 +795,36 @@
         return getStockMetadata(acronym).rewardType === 'benefit' && !isDynamicIncomeStock(acronym);
     }
 
+    const REPEATABLE_STRATEGIC_STOCKS = new Set([
+        'CBD',
+        'EVL',
+        'MCS'
+    ]);
+
+    function isRepeatableStrategicStock(acronym) {
+        return REPEATABLE_STRATEGIC_STOCKS.has(acronym);
+    }
+
+    function completedStrategicBlockCount(acronym, ownedShares) {
+        const required = Number(getStockMetadata(acronym)?.required || 0);
+
+        if (required <= 0 || ownedShares < required) return 0;
+
+        return isRepeatableStrategicStock(acronym)
+            ? completedIncrementCount(required, ownedShares)
+            : 1;
+    }
+    function completedStrategicTargetShares(acronym, ownedShares) {
+        const required = Number(getStockMetadata(acronym)?.required || 0);
+
+        if (required <= 0 || ownedShares < required) return 0;
+
+        return isRepeatableStrategicStock(acronym)
+            ? completedTarget(required, ownedShares)
+            : required;
+    }
     function isStrategicTargetOption(acronym) {
-        // Retain the existing explicit opt-in Strategic Target option for TCI.
-        return isStrategicStock(acronym) || isDynamicIncomeStock(acronym);
+        return isStrategicStock(acronym);
     }
 
     function clamp(n, min, max) {
@@ -1011,7 +1394,10 @@
             .filter(isStrategicStock)
             .map(acronym => ({
                 acronym,
-                completed: completedIncrementCount(STOCKS[acronym].required, owned[acronym] || 0)
+                completed: completedStrategicBlockCount(
+                    acronym,
+                    owned[acronym] || 0
+                )
             }))
             .filter(entry => entry.completed > 0)
             .sort((a, b) => a.acronym.localeCompare(b.acronym));
@@ -1061,7 +1447,10 @@
                 const market = byAcronym[acronym];
                 const required = num(metadata.required);
                 const ownedShares = owned[acronym] || 0;
-                const completedCount = completedIncrementCount(required, ownedShares);
+                const completedCount = completedStrategicBlockCount(
+                    acronym,
+                    ownedShares
+                );
                 const allowedCount = clamp(
                     Math.floor(num(saleLimits[acronym])),
                     0,
@@ -1174,7 +1563,10 @@
                 // Do not liquidate any of it for optimization or rebalancing.
                 liquidatableShares = 0;
             } else if (isStrategic) {
-                const completedShares = completedTarget(metadata.required, shares);
+                const completedShares = completedStrategicTargetShares(
+                    acronym,
+                    shares
+                );
 
                 const authorizedBlocks = getEligibleStrategicSaleBlocks(
                     { [acronym]: shares },
@@ -1340,7 +1732,9 @@
                     completedIncrementCount(targetCfg.required, targetOwned) + 1;
 
                 const targetShares =
-                    targetForIncrement(targetCfg.required, targetIncrement);
+                    isRepeatableStrategicStock(strategicTarget)
+                        ? targetForIncrement(targetCfg.required, targetIncrement)
+                        : targetCfg.required;
 
                 const targetNeed =
                     targetShares - targetOwned;
@@ -1361,7 +1755,7 @@
                     });
                 }
             }
-        }        
+        }
 
         let opportunities = collectOpportunities(portfolio, byAcronym);
 
@@ -1452,18 +1846,18 @@
   ==========================================================
   What If? - Design Philosophy
   ==========================================================
- 
+
   Purpose
- 
+
   Allow the user to safely explore alternative portfolio
   decisions before committing real capital.
- 
+
   Question Answered
- 
+
   "What happens if I choose to sell these completed blocks?"
- 
+
   Design Principles
- 
+
   • Simulation is exploration, not recommendation.
   • The advisor recommends.
   • The user explores.
@@ -1716,9 +2110,9 @@
                     { label: 'TCI decision bank evidence', timeoutMs: 10000 }
                 );
                 const bank = tciMoneyResponse?.data?.money?.city_bank;
-                if (bank && [bank.amount,bank.profit,bank.duration,bank.invested_at,bank.until]
-                    .every(v => Number.isFinite(Number(v))) && Number(bank.amount)>0 &&
-                    Number(bank.duration)>0 && Number(bank.invested_at)>0 && Number(bank.until)>Number(bank.invested_at)) {
+                if (bank && [bank.amount, bank.profit, bank.duration, bank.invested_at, bank.until]
+                    .every(v => Number.isFinite(Number(v))) && Number(bank.amount) > 0 &&
+                    Number(bank.duration) > 0 && Number(bank.invested_at) > 0 && Number(bank.until) > Number(bank.invested_at)) {
                     tciBankEvidence = {
                         profit: Number(bank.profit),
                         duration: Number(bank.duration),
@@ -1750,6 +2144,12 @@
 
             const { byAcronym, idToAcronym } = normalizeMarketStocks(marketRaw.stocks || {});
             const owned = normalizeOwnedShares(userRaw.stocks || {}, idToAcronym);
+            const payoutEvidence = await readLivePayoutEvidence(
+                key,
+                idToAcronym
+            );
+
+            const v2BonusBySymbol = payoutEvidence.bonusBySymbol;
             refreshStrategicSaleControls(owned);
 
             const preliminaryLiquidation = simulateLiquidation(
@@ -1865,7 +2265,7 @@
 
             setAnalysisProgress('Comparing alternatives...', 6);
 
-            const bestOverall = opportunities[0];    
+            const bestOverall = opportunities[0];
             const strategicTargetRealizableCost =
                 strategicTarget && unconstrainedIdeal
                     ? Math.max(
@@ -1874,23 +2274,23 @@
                         stableIdeal.idealPortfolio.yearlyIncome
                     )
                     : 0;
-            
+
             const strategicTargetUnprotectedSells =
                 strategicTarget && unconstrainedIdeal
-                 ? unconstrainedIdeal.netTransactions.sells
-              : [];
+                    ? unconstrainedIdeal.netTransactions.sells
+                    : [];
 
             const strategicTargetUnprotectedBuys =
                 strategicTarget && unconstrainedIdeal
-              ? unconstrainedIdeal.netTransactions.buys
-               : [];
+                    ? unconstrainedIdeal.netTransactions.buys
+                    : [];
 
             const strategicTargetHasRealizableRebalance =
                 strategicTargetRealizableCost > 0 &&
-             (
-                strategicTargetUnprotectedSells.length > 0 ||
-                strategicTargetUnprotectedBuys.length > 0
-            );
+                (
+                    strategicTargetUnprotectedSells.length > 0 ||
+                    strategicTargetUnprotectedBuys.length > 0
+                );
 
             const strategicTargetUnprotectedSellText =
                 strategicTargetUnprotectedSells.length
@@ -1909,7 +2309,7 @@
                         )
                         .join('; ')
                     : 'None';
-                       
+
 
             const strategicTargetRequiredShares =
                 strategicTarget
@@ -1929,9 +2329,13 @@
 
             const strategicTargetNextTarget =
                 strategicTargetRequiredShares > 0
-                    ? targetForIncrement(
-                        strategicTargetRequiredShares,
-                        strategicTargetNextIncrement
+                    ? (
+                        isRepeatableStrategicStock(strategicTarget)
+                            ? targetForIncrement(
+                                strategicTargetRequiredShares,
+                                strategicTargetNextIncrement
+                            )
+                            : strategicTargetRequiredShares
                     )
                     : 0;
 
@@ -1955,7 +2359,7 @@
             const strategicTargetBuy =
                 strategicTarget
                     ? stableBuys.find(buy => buy.acronym === strategicTarget)
-                    : null;            
+                    : null;
             const purchaseOrder = new Map();
 
             stableIdeal.idealPortfolio.purchases.forEach((purchase, index) => {
@@ -2080,7 +2484,7 @@
             </div>
 
            ${strategicTargetHasRealizableRebalance
-    ? `
+                        ? `
         <div>
             Optimized annual opportunity cost:
             ${money(strategicTargetRealizableCost)}/year
@@ -2103,7 +2507,7 @@
             is not assigned a monetary value.
         </div>
     `
-    : `
+                        : `
         <div>
             Protecting this target does not currently prevent a better realizable portfolio.
         </div>
@@ -2113,7 +2517,7 @@
             is not assigned a monetary value.
         </div>
     `
-}
+                    }
         </div>
     `;
             }
@@ -2350,6 +2754,7 @@ Current portfolio income:
             const tciPrice = Number(byAcronym.TCI?.price);
             let tciDecisionWhy = '';
             let liveTciReview = null;
+            let liveTciBuyPlan = null;
             if (Number.isFinite(tciPrice) && tciPrice > 0 && tciBankEvidence) {
                 const required = STOCKS.TCI.required;
                 const blockValue = required * tciPrice;
@@ -2368,13 +2773,12 @@ Current portfolio income:
 
                 // Shadow rebalancing uses the SAME pure evaluator as Alt-click tests.
                 const saleReview = evaluateOwnedTciSale({
-                    shares:tciSharesHeld, required, blockValue, annualBonus,
-                    strategicTarget, liquidCash, opportunities
+                    shares: tciSharesHeld, required, blockValue, annualBonus, liquidCash, opportunities
                 });
                 const integratedTciReview = ownsBlock ? evaluateTciIntegratedPortfolio({
                     owned, liquidCash, byAcronym, strategicSaleLimits, strategicTarget,
-                    annualBonus, bankDaysLeft:daysLeft
-                }) : {status:'NOT_ONE_BLOCK'};
+                    annualBonus, bankDaysLeft: daysLeft
+                }) : { status: 'NOT_ONE_BLOCK' };
                 const integratedGate = assessTciRebalanceGate(integratedTciReview);
                 liveTciReview = integratedTciReview;
                 const integratedWhy = integratedTciReview.status === 'REVIEW_SELL'
@@ -2383,33 +2787,107 @@ Current portfolio income:
                         ? `Complete-portfolio review: HOLD; selling TCI does not improve modeled annual income (${money(integratedTciReview.improvement)} difference).`
                         : integratedTciReview.status === 'BANK_WINDOW_PROTECTED'
                             ? 'Complete-portfolio review: next bank investment is too close to maturity to suggest disrupting TCI activation.'
-                            : integratedTciReview.status === 'PROTECTED'
-                                ? 'Complete-portfolio review: TCI is explicitly protected by your Strategic Target setting.'
-                                : integratedTciReview.status === 'MISSING_EVIDENCE'
-                                    ? 'Complete-portfolio review unavailable: required pricing or investment evidence is missing.'
-                                    : integratedTciReview.status === 'UNFUNDED'
-                                        ? 'Complete-portfolio review: replacement transactions cannot be funded safely.'
-                                        : 'Complete-portfolio review not applicable unless exactly one full TCI block is held.';
-                const rebalanceVerdict = saleReview.status === 'NOT_OWNED' 
+
+                            : integratedTciReview.status === 'MISSING_EVIDENCE'
+                                ? 'Complete-portfolio review unavailable: required pricing or investment evidence is missing.'
+                                : integratedTciReview.status === 'UNFUNDED'
+                                    ? 'Complete-portfolio review: replacement transactions cannot be funded safely.'
+                                    : 'Complete-portfolio review not applicable unless exactly one full TCI block is held.';
+                const rebalanceVerdict = saleReview.status === 'NOT_OWNED'
                     ? 'TCI sale comparison not applicable — no complete block held.'
-                    : saleReview.status === 'PROTECTED'
-                        ? 'TCI is explicitly protected as your Strategic Target.'
-                        : saleReview.status === 'UNKNOWN_BONUS'
-                            ? 'Cannot compare TCI for sale until its bank bonus is known.'
-                            : saleReview.status === 'NO_REPLACEMENT'
-                                ? 'No complete replacement block fundable from one TCI sale plus entered cash.'
-                                : `${saleReview.replacement.acronym} is fundable at ${money(saleReview.replacement.cost)} from ${money(saleReview.saleCash)} net TCI sale proceeds plus ${money(liquidCash)} entered cash. Gross annual-income difference vs TCI: ${saleReview.improvement >= 0 ? '+' : ''}${money(saleReview.improvement)}; TCI sale fee: ${money(saleReview.saleFee)}. ${saleReview.status === 'REVIEW_SELL' ? 'Potential review candidate, NOT a trade recommendation.' : 'No gross income advantage established.'} Payout timing, investment eligibility and post-sale portfolio changes remain to be verified.`;
+                    : saleReview.status === 'UNKNOWN_BONUS'
+                        ? 'Cannot compare TCI for sale until its bank bonus is known.'
+                        : saleReview.status === 'NO_REPLACEMENT'
+                            ? 'No complete replacement block fundable from one TCI sale plus entered cash.'
+                            : `${saleReview.replacement.acronym} is fundable at ${money(saleReview.replacement.cost)} from ${money(saleReview.saleCash)} net TCI sale proceeds plus ${money(liquidCash)} entered cash. Gross annual-income difference vs TCI: ${saleReview.improvement >= 0 ? '+' : ''}${money(saleReview.improvement)}; TCI sale fee: ${money(saleReview.saleFee)}. ${saleReview.status === 'REVIEW_SELL' ? 'Potential review candidate, NOT a trade recommendation.' : 'No gross income advantage established.'} Payout timing, investment eligibility and post-sale portfolio changes remain to be verified.`;
                 const lockedText = answer === 'yes'
                     ? 'TCI bonus was active when this term began; its value is already included in bank profit.'
                     : answer === 'no'
                         ? 'TCI was not active when this term began; its value is hypothetical for a future comparable term.'
                         : 'TCI activation at the start of this term is unknown; dollar benefit cannot be safely estimated.';
+                const tciWindowState = tciWindowDecision(daysLeft, ownsBlock);
+                let tciFundingReview = null;
+                if (
+                    !ownsBlock &&
+                    tciWindowState === 'EVALUATE' &&
+                    termBonus !== null
+                ) {
+                    const fundingCandidates = buildTciFundingCandidates({
+                        owned,
+                        byAcronym,
+                        v2BonusBySymbol
+                    });
+
+                    const tciSharesNeeded =
+                        Math.max(0, required - tciSharesHeld);
+
+                    const tciCost =
+                        tciSharesNeeded * tciPrice;
+
+                    const fundingResults = evaluateTciFunding({
+                        eligible: fundingCandidates.eligible,
+                        cash: liquidCash,
+                        tciCost,
+                        bonus: termBonus,
+                        duration: tciBankEvidence.duration,
+                        daysToMaturity: daysLeft,
+                        tciSaleValue: blockValue
+                    });
+
+                    tciFundingReview = {
+                        results: fundingResults,
+                        outcome: tciFundingOutcome(fundingResults),
+                        unknown: fundingCandidates.unknown
+                    };
+                }
+                const liveTciBuyAuthorized = authorizeLiveTciBuy(
+                    tciWindowState,
+                    tciFundingReview
+                );
+                liveTciBuyPlan =
+                    liveTciBuyAuthorized
+                        ? {
+                            funding: tciFundingReview.results[0].picked,
+                            sharesToBuy: Math.max(
+                                0,
+                                required - tciSharesHeld
+                            ),
+                            cost: Math.max(
+                                0,
+                                required - tciSharesHeld
+                            ) * tciPrice,
+                            netAdvantage: tciFundingReview.results[0].net
+                        }
+                        : null;
+                const liveTciBuyPlanText =
+                    !liveTciBuyPlan
+                        ? ''
+                        : liveTciBuyPlan.funding.length
+                            ? `Fund by temporarily selling: ${liveTciBuyPlan.funding
+                                .map(entry =>
+                                    `${entry.shares.toLocaleString('en-US')} ${entry.symbol}`
+                                )
+                                .join('; ')}. Then buy ${liveTciBuyPlan.sharesToBuy.toLocaleString('en-US')} TCI shares for approximately ${money(liveTciBuyPlan.cost)}. Modeled net advantage: ${money(liveTciBuyPlan.netAdvantage)}.`
+                            : `Buy ${liveTciBuyPlan.sharesToBuy.toLocaleString('en-US')} TCI shares entirely from available cash for approximately ${money(liveTciBuyPlan.cost)}. Modeled net advantage: ${money(liveTciBuyPlan.netAdvantage)}.`;
+                const tciFundingText =
+                    !tciFundingReview
+                        ? ''
+                        : liveTciBuyAuthorized
+                            ? 'TCI acquisition passed the live funding gate and shows a positive net advantage.'
+                            : tciFundingReview.outcome === 'UNPROFITABLE'
+                                ? 'TCI acquisition can be modeled, but the churn cost exceeds the bank benefit.'
+                                : 'TCI acquisition could not be fully funded from the verified candidates.';
                 const decision = ownsBlock
-                    ? (answer === '' ? 'REVIEW — bank-bonus status unconfirmed'
+                    ? (answer === ''
+                        ? 'REVIEW — bank-bonus status unconfirmed'
                         : 'REVIEW SELL vs HOLD — do not trade yet')
-                    : (daysLeft > 8 ? 'WAIT — temporary acquisition window closed'
-                        : daysLeft < 7 ? 'WAIT — insufficient confirmed activation time'
-                        : 'REVIEW BUY vs HOLD — verify timing first');
+                    : liveTciBuyAuthorized
+                        ? 'BUY / CHURN AUTHORIZED — live funding gate passed'
+                        : tciWindowState === 'WAIT'
+                            ? 'WAIT — temporary acquisition window closed'
+                            : tciWindowState === 'TOO_LATE'
+                                ? 'WAIT — insufficient confirmed activation time'
+                                : 'REVIEW BUY vs HOLD — verify timing first';
                 const comparison = annualRoi === null ? 'No reliable ROI comparison without Yes/No banking confirmation.'
                     : replacement && replacement.roi > annualRoi
                         ? 'A higher-ROI candidate exists, but a financed replacement purchase, timing and benefits forfeited have NOT been verified.'
@@ -2419,31 +2897,75 @@ Current portfolio income:
                         <summary>TCI — Why? (read-only decision review)</summary>
                         <div style="margin-top:6px;line-height:1.5;">
                             <b>${decision}</b><br>
-                            ${ownsBlock ? `Held: ${tciSharesHeld.toLocaleString('en-US')} shares; complete block value: ${money(blockValue)}; potential block sale proceeds after 0.1% fee: ${money(blockValue * (1-STOCK_SALE_FEE_RATE))}.<br>`
-                                : `TCI not held as a complete block; cost to buy: ${money(blockValue)}.<br>`}
+                            ${ownsBlock ? `Held: ${tciSharesHeld.toLocaleString('en-US')} shares; complete block value: ${money(blockValue)}; potential block sale proceeds after 0.1% fee: ${money(blockValue * (1 - STOCK_SALE_FEE_RATE))}.<br>`
+                        : `TCI not held as a complete block; cost to buy: ${money(blockValue)}.<br>`}
                             Bank maturity: ${daysLeft} day(s); acquisition churn only inside the 8-day window, with at least 7 days for activation.<br>
                             ${lockedText}<br>
                             ${termBonus === null ? 'Comparable term bonus: unknown' : `Comparable term bonus: ${money(termBonus)}; gross annual equivalent: ${money(annualBonus)}; block ROI: ${pct(annualRoi)}`}<br>
                             Best measurable non-TCI opportunity: ${replacementText}. ${comparison}<br>
                             <b>TCI — Rebalancing candidate:</b> ${rebalanceVerdict}<br>
                             <b>Portfolio-wide comparison:</b> ${integratedWhy} ${integratedGate === 'REVIEW_SELL_ONLY' ? 'Trade gate: REVIEW ONLY — normal REBALANCE instructions are unchanged.' : ''}<br>
+                            ${tciFundingText ? `<b>Acquisition review:</b> ${tciFundingText}<br>` : ''}
                             <b>Next investment:</b> ${termBonus === null ? 'Potential TCI bonus cannot be estimated until bank-bonus status is confirmed.' : `A comparable new bank term could add approximately ${money(termBonus)} in interest with TCI active.`} Funding costs and interrupted stock benefits will be evaluated within the eight-day acquisition window. This bonus is payable at the new term’s maturity, not immediately available cash.<br>
-                            TCI trade evaluations remain read-only. Strategic Holdings controls and ordinary recommendations are unchanged.
+                            ${liveTciBuyAuthorized
+                        ? 'TCI acquisition has passed the live recommendation gate. Strategic Holdings controls are unchanged.'
+                        : 'TCI trade evaluations remain read-only. Strategic Holdings controls and ordinary recommendations are unchanged.'}
+                            ${liveTciBuyPlanText ? `<b>Acquisition plan:</b> ${liveTciBuyPlanText}<br>` : ''}
                         </div>
                     </details>`;
             } else {
                 tciDecisionWhy = `<details style="margin-top:9px;"><summary>TCI — Why? (read-only decision review)</summary><div>${tciBankError || 'Live TCI price or banking evidence unavailable.'} No TCI trade recommendation; existing optimizer unaffected.</div></details>`;
             }
+            if (liveTciBuyPlan) {
+                const fundingText = liveTciBuyPlan.funding.length
+                    ? liveTciBuyPlan.funding
+                        .map(entry =>
+                            `${entry.shares.toLocaleString('en-US')} ${entry.symbol}`
+                        )
+                        .join('; ')
+                    : '';
+
+                brainDecision.state = liveTciBuyPlan.funding.length
+                    ? BrainState.CHURN_RECOMMENDATION
+                    : BrainState.BUY_RECOMMENDATION;
+
+                brainDecision.action = liveTciBuyPlan.funding.length
+                    ? 'CHURN'
+                    : 'BUY';
+
+                brainDecision.target = 'TCI';
+                brainDecision.title = liveTciBuyPlan.funding.length
+                    ? 'Churn into TCI'
+                    : 'Buy TCI';
+
+                advisorWidget = `
+        <div style="font-size:15px;color:#d8d8d8;line-height:1.5;margin:6px 0 10px 0;">
+            ${fundingText
+                        ? `Temporarily sell <b>${fundingText}</b><br>`
+                        : ''}
+            Buy <b>${liveTciBuyPlan.sharesToBuy.toLocaleString('en-US')} TCI</b>
+            for approximately <b>${money(liveTciBuyPlan.cost)}</b>.
+        </div>
+        <details style="margin-top:6px;">
+            <summary>Why?</summary>
+            <div>
+                The bank note is inside the 8–7 day TCI acquisition window.<br>
+                The verified funding plan passed the live acquisition gate.<br>
+                Modeled net advantage after sale fees and interrupted payouts:
+                <b>${money(liveTciBuyPlan.netAdvantage)}</b>.
+            </div>
+        </details>`;
+            }
 
             if (liveTciReview && authorizeLiveTciSale(
-                    liveTciReview, liveTciReview.keepIncome,
-                    STOCKS.TCI.required)) {
+                liveTciReview, liveTciReview.keepIncome,
+                STOCKS.TCI.required)) {
                 const tx = liveTciReview.transactions;
-                const sellText = tx.sells.map(x=>`${x.shares.toLocaleString('en-US')} ${x.acronym}`).join('; ');
-                const buyText = tx.buys.map(x=>`${x.shares.toLocaleString('en-US')} ${x.acronym}`).join('; ');
+                const sellText = tx.sells.map(x => `${x.shares.toLocaleString('en-US')} ${x.acronym}`).join('; ');
+                const buyText = tx.buys.map(x => `${x.shares.toLocaleString('en-US')} ${x.acronym}`).join('; ');
                 brainDecision.state = BrainState.REBALANCE_RECOMMENDATION;
                 brainDecision.action = 'REBALANCE';
-                brainDecision.target = formatAcronymList(tx.buys.map(x=>x.acronym));
+                brainDecision.target = formatAcronymList(tx.buys.map(x => x.acronym));
                 brainDecision.title = `Rebalance ${brainDecision.target}`;
                 advisorWidget = `<div style="font-size:15px;color:#d8d8d8;line-height:1.5;margin:6px 0 10px 0;">
                     Sell <b>${sellText}</b><br>Buy <b>${buyText}</b></div>
@@ -2454,10 +2976,10 @@ Current portfolio income:
                     Total proposed purchases: ${money(liveTciReview.purchaseCost)}.<br>
                     Remaining cash: ${money(liveTciReview.remainingCash)}.<br>
                     Bank maturity is more than eight days away. Market prices may move before trades.</div></details>`;
-                const h=document.getElementById('wes-stock-header-mode');
-                if(h){h.textContent='🟠 REBALANCE RECOMMENDED';h.style.color='#ff9800';}
+                const h = document.getElementById('wes-stock-header-mode');
+                if (h) { h.textContent = '🟠 REBALANCE RECOMMENDED'; h.style.color = '#ff9800'; }
                 // Re-label the specialist disclosure so no contradictory read-only claim remains.
-                tciDecisionWhy=tciDecisionWhy.replace('TCI — Why? (read-only decision review)','TCI — Why?').replace('TCI trade evaluations remain read-only. Strategic Holdings controls and ordinary recommendations are unchanged.','TCI has passed the live portfolio rebalancing gate. Strategic Holdings controls are unchanged.');
+                tciDecisionWhy = tciDecisionWhy.replace('TCI — Why? (read-only decision review)', 'TCI — Why?').replace('TCI trade evaluations remain read-only. Strategic Holdings controls and ordinary recommendations are unchanged.', 'TCI has passed the live portfolio rebalancing gate. Strategic Holdings controls are unchanged.');
             }
 
             let html = `
@@ -2476,39 +2998,39 @@ Current portfolio income:
 `;
             /*
             =========================================================          Operation Chameleon
-           
+
             Supporting cards are intentionally hidden to preserve a focused,
             native Torn interface. Their implementation remains available if
             future UI requirements justify restoring them.
            ==========================================================
-           
+
                        ${advisorWidget}
-           
+
                      ${card('\u{1F9E0} Decision Reasoning', `
                        <b>Why this mode?</b><br>
                        ${rebalanceIdeas.length
                                          ? `A completed-block sale passed the action threshold of <b>${money(MIN_EXTRA_ANNUAL_GAIN)}</b>/year over the current shopping plan.`
                                          : `No completed-block sale beat the current shopping plan by the required <b>${money(MIN_EXTRA_ANNUAL_GAIN)}</b>/year margin.`
                                      }<br><br>
-           
+
                        <b>What the advisor is comparing</b><br>
                        Current plan annual gain: <b>${money(shopping.totalYearly)}</b><br>
                        Best buy ROI: <b>${shopping.buys.length ? pct(shopping.buys[0].roi) : '-'}</b><br>
                        Completed blocks checked: <b>${completedBlocks.length}</b><br><br>
-           
+
                        <small style="color:#aaa;">
                          Only recommendations exceeding the annual improvement threshold are considered.
                        </small>
                      `, rebalanceIdeas.length ? '#ff9800' : '#ffd54a')}
-           
+
                      ${card('Deployable Capital', `
                                Deployable Capital (User Entered): <b>${money(liquidCash)}</b><br>
                                Partial Blocks (Calculated): <b>${money(parking.total)}</b><br>
                                Total Deployable Capital: <b>${money(deployableCapital)}</b><br><br>
                                <small><b>Partial-block shares detected:</b><br>${parkingHtml}</small>
                              `, '#4a8ff0')}
-           
-           
+
+
                              ${card('Closest Miss', `
                      ${closestMissHtml}
                      `, closestMiss && closestMiss.shortfall <= 10000000 ? '#d68a2f' : '#666')}
@@ -2526,13 +3048,13 @@ Current portfolio income:
                                Portfolio ROI: <b>${pct(portfolioRoi)}</b><br>
                                Completed blocks detected: ${completedBlocks.length}
                              `)}
-           
-           
-           
+
+
+
                              <div style="margin-top:10px;font-weight:bold;">Top Next Buys</div>
                            `;
-           
-           
+
+
                                  opportunities.slice(0, 3).forEach(o => {
                                      const affordableNow = o.cost <= deployableCapital;
                                      html += card(`${affordableNow ? 'YES' : 'NO'} ${o.acronym} Increment ${o.increment}`, `
@@ -2542,8 +3064,8 @@ Current portfolio income:
                                Payback: ${o.payback.toFixed(2)} years
                              `, affordableNow ? '#3a9f50' : '#555');
                                  });
-           
-           
+
+
                      */
 
 
@@ -3038,12 +3560,12 @@ ${createBrainHeader()}
                                         </div>
                                     </div>
 
-                                    <div style="margin-top:12px;padding:10px;border:1px solid #555;border-radius:4px;max-width:580px;">
+                                    <div style="display:none;margin-top:12px;padding:10px;border:1px solid #555;border-radius:4px;max-width:580px;">
                                         <div style="font-weight:700;margin-bottom:5px;">Bank Intelligence — TCI ROI</div>
                                         <div style="font-size:12px;opacity:.8;margin-bottom:7px;">Read current bank data and live TCI share price. Estimates assume identical future terms; recommendations remain unchanged.</div>
                                         <button class="torn-btn" type="button" id="wes-bank-fetch">Read Bank Investment</button>
                                         <div id="wes-bank-result" aria-live="polite" style="margin-top:8px;font-size:12px;line-height:1.6;overflow-wrap:anywhere;">Not fetched yet.</div>
-                                        <div id="wes-churn-panel" style="border-top:1px solid #555;margin-top:11px;padding-top:10px;">
+                                        <div id="wes-churn-panel" style="display:none;border-top:1px solid #555;margin-top:11px;padding-top:10px;">
                                             <div style="font-weight:700;">TCI Churn Decision — read only</div>
                                             <div style="font-size:11px;opacity:.8;margin:4px 0 8px;">Only scan for TCI acquisition in the final 8 days before maturity. Monetary holdings are evaluated; the existing Strategic Holdings options and non-monetary protections remain untouched. </div>
                                             <div style="margin:6px 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -3104,539 +3626,473 @@ ${createBrainHeader()}
         const formatBankMoney = n => '$' + Math.round(n).toLocaleString('en-US');
         const bankDate = seconds => new Date(seconds * 1000).toLocaleString();
         const bankAnswer = document.getElementById('wes-tci-active-at-start');
-        const escapeBankText = v => String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-        // Churn Intelligence is a screening tool, deliberately isolated from The Brain's
-        // existing strategic target, strategic-sale UI and optimizer recommendations.
-        let churnMarketInputs = null;
+        const escapeBankText = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+
         const churnResult = document.getElementById('wes-churn-result');
         const churnButton = document.getElementById('wes-churn-calc');
-        const churnPayments = (first, period, horizon) => first > horizon ? 0 : Math.floor((horizon - first + 1e-8) / period) + 1;
+
         const churnEsc = v => escapeBankText(v);
-        const churnEventDifference = (cfg, horizon, away) => {
-            // Increments are independently eligible; their dividend deliveries
-            // share a ticker-level calendar while any original increment remains.
-            // Selling all blocks ends that calendar. Repurchase at `away` starts
-            // a new calendar, and any purchased block must qualify for `cfg.days`.
-            // This compares scheduled PAYOUT EVENTS rather than elapsed days.
-            // READY is modeled as collected just before the hypothetical sale.
-            const b = cfg.liveBonus;
-            const sold = cfg.soldIncrements ?? cfg.increment;
-            // Owned benefit thresholds and *currently activated* increments are
-            // independent. A recent buy may complete a share block without adding
-            // to Torn's next payout quantity. Do not reject that valid state.
-            if (!b || b.frequency !== cfg.days ||
-                !Number.isFinite(b.daysLeft) || b.daysLeft < 0 ||
-                !Number.isInteger(b.increment) || b.increment < 0 ||
-                !Number.isInteger(cfg.increment) || b.increment > cfg.increment ||
-                !Number.isInteger(sold) || sold < 1 || sold > cfg.increment ||
-                !(cfg.days > 0)) return null;
-            const firstHoldPayout = b.available ? cfg.days : b.daysLeft;
-            if (firstHoldPayout < 1) return null;
-            const holdEvents = churnPayments(firstHoldPayout, cfg.days, horizon);
-            const qualifiesAt = away + cfg.days;
-            const retained = cfg.increment - sold;
-            // Retained blocks keep paying normally. Restored blocks join the
-            // original synchronized payout dates after their full qualification.
-            // When no block remains, repurchasing starts an entirely new clock.
-            const firstRestoredPayout = retained > 0
-                ? firstHoldPayout + Math.max(0, Math.ceil((qualifiesAt - firstHoldPayout - 1e-8) / cfg.days)) * cfg.days
-                : qualifiesAt;
-            const churnEvents = churnPayments(firstRestoredPayout, cfg.days, horizon);
-            const deferredEvents = holdEvents - churnEvents;
-            // A single ticker payout calendar governs every eligible increment.
-            // Charge only scheduled event opportunities displaced by selling
-            // these increments and repurchasing them at `away`.
-            // For an already-owned increment not yet activated, the API reveals
-            // the currently active count, not its historical purchase date.
-            // Treat the calendar count as a CONSERVATIVE UPPER BOUND for that
-            // increment's missed payouts relative to doing nothing; never
-            // add an arbitrary three-payout penalty or claim exact lost income.
-            const pendingIncrements = cfg.increment - b.increment;
-            return {holdEvents, churnEvents, deferredEvents,
-                chargedEvents: deferredEvents,
-                allowanceUsed: false,
-                retainedIncrements: retained, soldIncrements: sold,
-                activeIncrements: b.increment, pendingIncrements,
-                payoutEstimate: pendingIncrements > 0,
-                firstRestoredPayout,
-                difference: deferredEvents * cfg.payout * sold};
-        };
+
         // Independent, auditable HOLD-versus-CHURN range for one ticker funding sale.
         // The API gives the currently active count, not a purchase age for pending
         // ownership thresholds. Events missed by a pending increment under HOLD
         // can be between zero and the modeled calendar-event count. Bound that
         // uncertainty instead of treating the conservative event count as exact.
-        const churnPayoutLossBounds = (holding, horizon, saleDay) => {
-            const ev=churnEventDifference(holding,horizon,saleDay);
-            if (!ev || !Number.isFinite(ev.deferredEvents) || ev.deferredEvents<0 ||
-                !(Number.isFinite(holding.payout) && holding.payout>=0)) return null;
-            const pending=Math.max(0,holding.increment-holding.liveBonus.increment);
-            const affected=holding.soldIncrements??holding.increment;
-            const certainlyActive=Math.max(0,affected-pending);
-            const minimum=ev.deferredEvents*certainlyActive*holding.payout;
-            const maximum=ev.deferredEvents*affected*holding.payout;
-            return {symbol:holding.symbol,events:ev.deferredEvents,affected,
-                pending,minimum,maximum,estimate:maximum};
-        };
+
         // This comparison is intentionally narrower than a general forecast:
         // unchanged monetary holdings and unchanged market prices mean the HOLD
         // baseline has identical ongoing income after the temporary interruption.
         // A different OUT allocation demands a separate horizon-aware income model.
-        const churnRoundTripRange = ({funding,finalOwned,originalOwned,bankBonus,
-                                     totalFees,period,bankDays}) => {
-            if (!Number.isFinite(bankBonus) || bankBonus<0 ||
-                !Number.isFinite(totalFees) || totalFees<0) return null;
-            const monetarySymbols=Object.keys(STOCKS).filter(symbol=>
-                ['market','cash'].includes(STOCKS[symbol].rewardType));
-            const restored=monetarySymbols.every(symbol=>
-                Number(finalOwned[symbol]||0)===Number(originalOwned[symbol]||0));
-            if (!restored) return {status:'DIFFERENT_ALLOCATION'};
-            const horizon=bankDays+period;
-            const saleDay=bankDays+1;
-            const losses=funding.map(entry=>churnPayoutLossBounds(entry,horizon,saleDay));
-            if (losses.some(entry=>!entry)) return {status:'MISSING_PAYOUT_EVIDENCE'};
-            const minLoss=losses.reduce((sum,entry)=>sum+entry.minimum,0);
-            const maxLoss=losses.reduce((sum,entry)=>sum+entry.maximum,0);
-            return {status:'BOUNDED',restored,minLoss,maxLoss,losses,
-                conservative:bankBonus-totalFees-maxLoss,
-                optimistic:bankBonus-totalFees-minLoss};
+        const churnRoundTripRange = ({ funding, finalOwned, originalOwned, bankBonus,
+            totalFees, period, bankDays }) => {
+            if (!Number.isFinite(bankBonus) || bankBonus < 0 ||
+                !Number.isFinite(totalFees) || totalFees < 0) return null;
+            const monetarySymbols = Object.keys(STOCKS).filter(symbol =>
+                ['market', 'cash'].includes(STOCKS[symbol].rewardType));
+            const restored = monetarySymbols.every(symbol =>
+                Number(finalOwned[symbol] || 0) === Number(originalOwned[symbol] || 0));
+            if (!restored) return { status: 'DIFFERENT_ALLOCATION' };
+            const horizon = bankDays + period;
+            const saleDay = bankDays + 1;
+            const losses = funding.map(entry => churnPayoutLossBounds(entry, horizon, saleDay));
+            if (losses.some(entry => !entry)) return { status: 'MISSING_PAYOUT_EVIDENCE' };
+            const minLoss = losses.reduce((sum, entry) => sum + entry.minimum, 0);
+            const maxLoss = losses.reduce((sum, entry) => sum + entry.maximum, 0);
+            return {
+                status: 'BOUNDED', restored, minLoss, maxLoss, losses,
+                conservative: bankBonus - totalFees - maxLoss,
+                optimistic: bankBonus - totalFees - minLoss
+            };
         };
         // The production funding evaluator is also used by the controlled self-tests.
         // No bank date or user holding is modified by a self-test.
         // Funding options are grouped by ticker. Only ONE sale quantity may be
         // selected for each stock, avoiding duplicate liquidation of the same shares.
         // Existing stock-block functions determine the permissible increments.
-        const evaluateTciFunding = ({eligible, cash, tciCost, bonus, duration,
-                                     daysToMaturity, tciSaleValue=tciCost, feeRate=STOCK_SALE_FEE_RATE}) => {
-            if (!(tciCost > 0 && bonus >= 0 && duration > 0) ||
-                !Number.isFinite(daysToMaturity) || daysToMaturity < 0 ||
-                !Number.isFinite(cash) || cash < 0) return [];
-            const grouped = new Map();
-            for (const option of eligible) {
-                const group = option.symbol;
-                if (!grouped.has(group)) grouped.set(group, []);
-                grouped.get(group).push(option);
-            }
-            const groups = [...grouped.values()];
-            // A strict upper bound ensures a large portfolio never freezes Firefox.
-            let combinations = 1;
-            for (const options of groups) {
-                combinations *= options.length + 1;
-                if (combinations > 262144) return [];
-            }
-            const saleTciDay = daysToMaturity + 1;
-            const bonusPayableDay = daysToMaturity + duration;
-            const results = [];
-            const picked = [];
-            const score = () => {
-                const proceeds = picked.reduce((v,c)=>v+c.value*(1-feeRate),0);
-                if (proceeds+cash+1e-6 < tciCost) return;
-                const buyback = picked.reduce((v,c)=>v+c.value,0);
-                const remainingAfterPurchase=cash+proceeds-tciCost;
-                const afterTciSale=remainingAfterPurchase+tciSaleValue*(1-feeRate);
-                if (afterTciSale+1e-6 < buyback) return;
-                const lostBenefits=picked.reduce((sum,c)=>{
-                    const ev=churnEventDifference(c,bonusPayableDay,saleTciDay);
-                    return sum+(ev ? ev.difference : Infinity);
-                },0);
-                if (!Number.isFinite(lostBenefits)) return;
-                const feeOnFundingSales=picked.reduce((sum,c)=>sum+c.value*feeRate,0);
-                const feeOnTciSale=tciSaleValue*feeRate;
-                const fees=feeOnFundingSales+feeOnTciSale;
-                const totalChurnCost=lostBenefits+fees;
-                const net=bonus-totalChurnCost;
-                results.push({picked:[...picked],net,totalChurnCost,
-                    breakEvenBankBonus:totalChurnCost,lostBenefits,fees,
-                    feeOnFundingSales,feeOnTciSale,proceeds,buyback,
-                    remainingAfterPurchase,afterTciSale,cushion:Math.max(0,net),
-                    liquidAfterRepurchase:afterTciSale-buyback});
-            };
-            const search = i => {
-                if (i === groups.length) {score();return;}
-                search(i+1); // do not sell this holding
-                for (const option of groups[i]) {
-                    picked.push(option);
-                    search(i+1);
-                    picked.pop();
-                }
-            };
-            search(0);
-            results.sort((a,b)=>b.net-a.net || a.picked.length-b.picked.length);
-            return results;
-        };
+
         // A shared, deterministic window policy. Used by both the live scanner
         // and synthetic checks so test scenarios cannot bypass the production gate.
-        const tciWindowDecision = (days, ownsBlock=false) => {
-            if (ownsBlock) return 'OWNED_REVIEW';
-            if (!Number.isFinite(days) || days < 0) return 'UNAVAILABLE';
-            if (days > 8) return 'WAIT';
-            if (days < 7) return 'TOO_LATE';
-            return 'EVALUATE';
-        };
-        const tciFundingOutcome = (results) => {
-            if (!results?.length) return 'UNFUNDED';
-            return results[0].net > 0 ? 'POTENTIAL_ADVANTAGE' : 'UNPROFITABLE';
-        };
+
+
         const runTciControlledTests = () => {
-            const fixture = (symbol, value, frequency, progress, payout, available=false) => ({
-                symbol, value, days:frequency, payout,increment:1,
-                liveBonus:{frequency,progress,available,increment:1,
-                    daysLeft:available ? 0 : frequency-progress}
+            const fixture = (symbol, value, frequency, progress, payout, available = false) => ({
+                symbol, value, days: frequency, payout, increment: 1,
+                liveBonus: {
+                    frequency, progress, available, increment: 1,
+                    daysLeft: available ? 0 : frequency - progress
+                }
             });
-            const close = (a,b) => Math.abs(a-b) < 0.00001;
-            const checks=[];
-            const check=(name,ok)=>checks.push([name,Boolean(ok)]);
-            const base={cash:2000,tciCost:1000,bonus:100,duration:90,daysToMaturity:8,feeRate:0.001};
-            check('Synthetic owned-TCI reads comma-formatted liquid cash', num('28,545,739')===28545739);
-            check('Capital conserved across TCI purchase and sale (less two sale fees)', (()=>{
-                const initial=2000, asset=1000, fee=0.001, cost=1000;
-                const afterIn=initial+asset*(1-fee)-cost+cost;
-                const afterOut=initial+asset*(1-fee)-cost+cost*(1-fee);
-                return close(afterIn,initial+asset-asset*fee) && close(afterOut,initial+asset-asset*fee-cost*fee);
+            const close = (a, b) => Math.abs(a - b) < 0.00001;
+            const checks = [];
+            const check = (name, ok) => checks.push([name, Boolean(ok)]);
+            const base = { cash: 2000, tciCost: 1000, bonus: 100, duration: 90, daysToMaturity: 8, feeRate: 0.001 };
+            check('Synthetic owned-TCI reads comma-formatted liquid cash', num('28,545,739') === 28545739);
+            check('Capital conserved across TCI purchase and sale (less two sale fees)', (() => {
+                const initial = 2000, asset = 1000, fee = 0.001, cost = 1000;
+                const afterIn = initial + asset * (1 - fee) - cost + cost;
+                const afterOut = initial + asset * (1 - fee) - cost + cost * (1 - fee);
+                return close(afterIn, initial + asset - asset * fee) && close(afterOut, initial + asset - asset * fee - cost * fee);
             })());
-            const a1={...fixture('A',600,7,6,10),shares:10,soldIncrements:1};
-            const a2={...fixture('A',1000,7,6,10),shares:30,soldIncrements:2};
-            const b1={...fixture('B',600,7,6,10),shares:5};
-            const groupedPlans=evaluateTciFunding({...base,cash:5,eligible:[a1,a2,b1]});
+            const a1 = { ...fixture('A', 600, 7, 6, 10), shares: 10, soldIncrements: 1 };
+            const a2 = { ...fixture('A', 1000, 7, 6, 10), shares: 30, soldIncrements: 2 };
+            const b1 = { ...fixture('B', 600, 7, 6, 10), shares: 5 };
+            const groupedPlans = evaluateTciFunding({ ...base, cash: 5, eligible: [a1, a2, b1] });
             check('Partial-block alternatives are mutually exclusive per ticker',
-                groupedPlans.length>0 && groupedPlans.every(p=>new Set(p.picked.map(c=>c.symbol)).size===p.picked.length));
+                groupedPlans.length > 0 && groupedPlans.every(p => new Set(p.picked.map(c => c.symbol)).size === p.picked.length));
             check('Funding can select a partial block instead of whole holding',
-                groupedPlans.some(p=>p.picked.some(c=>c.symbol==='A'&&c.soldIncrements===1)));
-            const noSales=evaluateTciFunding({...base,eligible:[]});
+                groupedPlans.some(p => p.picked.some(c => c.symbol === 'A' && c.soldIncrements === 1)));
+            const noSales = evaluateTciFunding({ ...base, eligible: [] });
             check('Cash-only purchase charges the TCI sale fee once',
-                noSales.length===1 && close(noSales[0].fees,1) && close(noSales[0].net,99));
-            const nearly=fixture('TEST7',1000,7,6,10);
-            const seven=evaluateTciFunding({...base,cash:5,eligible:[nearly]});
-            check('Funding sale requires net proceeds, not gross face value',seven.length===1);
-            check('Rebuy budget includes both sale fees', seven.length===1 && close(seven[0].fees,2));
-            const ev=churnEventDifference(nearly,98,9);
+                noSales.length === 1 && close(noSales[0].fees, 1) && close(noSales[0].net, 99));
+            const nearly = fixture('TEST7', 1000, 7, 6, 10);
+            const seven = evaluateTciFunding({ ...base, cash: 5, eligible: [nearly] });
+            check('Funding sale requires net proceeds, not gross face value', seven.length === 1);
+            check('Rebuy budget includes both sale fees', seven.length === 1 && close(seven[0].fees, 2));
+            const ev = churnEventDifference(nearly, 98, 9);
             check('Payout-event difference uses the same tested 7-day cycle',
-                seven.length===1 && close(seven[0].lostBenefits,ev.difference));
+                seven.length === 1 && close(seven[0].lostBenefits, ev.difference));
             check('No future bonus funds the stock repurchase',
-                evaluateTciFunding({...base,cash:0,eligible:[nearly]}).length===0);
-            const ready=fixture('READY',1000,7,7,10,true);
-            const readyEv=churnEventDifference(ready,90,9);
+                evaluateTciFunding({ ...base, cash: 0, eligible: [nearly] }).length === 0);
+            const ready = fixture('READY', 1000, 7, 7, 10, true);
+            const readyEv = churnEventDifference(ready, 90, 9);
             check('READY reward counted as collected before day-zero sale',
-                readyEv!==null && readyEv.holdEvents===12 && readyEv.churnEvents===11);
-            const month=fixture('TEST31',1000,31,16,25);
+                readyEv !== null && readyEv.holdEvents === 12 && readyEv.churnEvents === 11);
+            const month = fixture('TEST31', 1000, 31, 16, 25);
             check('31-day live countdown feeds payout simulation',
-                churnEventDifference(month,98,9)!==null);
-            const multi=fixture('MULTI',1000,7,6,10);
-            multi.liveBonus.increment=2;multi.increment=2;
-            const multiEv=churnEventDifference(multi,98,9);
+                churnEventDifference(month, 98, 9) !== null);
+            const multi = fixture('MULTI', 1000, 7, 6, 10);
+            multi.liveBonus.increment = 2; multi.increment = 2;
+            const multiEv = churnEventDifference(multi, 98, 9);
             check('Two increments multiply lost payout value by two',
-                multiEv !== null && close(multiEv.difference,2*ev.difference));
+                multiEv !== null && close(multiEv.difference, 2 * ev.difference));
             check('Valid multiple increments can fund TCI',
-                evaluateTciFunding({...base,cash:5,eligible:[multi]}).length===1);
-            const bad={...multi,increment:3};
+                evaluateTciFunding({ ...base, cash: 5, eligible: [multi] }).length === 1);
+            const bad = { ...multi, increment: 3 };
             check('Owned 3 blocks with only 2 activated is valid but estimated',
-                evaluateTciFunding({...base,cash:5,eligible:[bad]}).length===1 &&
-                churnEventDifference(bad,98,9)?.payoutEstimate===true);
-            const impossible={...multi,increment:1,liveBonus:{...multi.liveBonus,increment:3}};
+                evaluateTciFunding({ ...base, cash: 5, eligible: [bad] }).length === 1 &&
+                churnEventDifference(bad, 98, 9)?.payoutEstimate === true);
+            const impossible = { ...multi, increment: 1, liveBonus: { ...multi.liveBonus, increment: 3 } };
             check('API activated payout cannot exceed owned completed blocks',
-                evaluateTciFunding({...base,cash:5,eligible:[impossible]}).length===0);
-            const thsFixture={...multi,increment:2,soldIncrements:1,
-                liveBonus:{...multi.liveBonus,increment:1}};
-            const thsEvent=churnEventDifference(thsFixture,98,9);
+                evaluateTciFunding({ ...base, cash: 5, eligible: [impossible] }).length === 0);
+            const thsFixture = {
+                ...multi, increment: 2, soldIncrements: 1,
+                liveBonus: { ...multi.liveBonus, increment: 1 }
+            };
+            const thsEvent = churnEventDifference(thsFixture, 98, 9);
             check('THS two owned blocks with one active is not excluded',
-                thsEvent!==null && thsEvent.activeIncrements===1 &&
-                thsEvent.pendingIncrements===1 && thsEvent.payoutEstimate);
+                thsEvent !== null && thsEvent.activeIncrements === 1 &&
+                thsEvent.pendingIncrements === 1 && thsEvent.payoutEstimate);
             check('Fully activated blocks are not marked pending',
-                churnEventDifference(multi,98,9)?.payoutEstimate===false);
+                churnEventDifference(multi, 98, 9)?.payoutEstimate === false);
             check('Pending seven-day holding uses actual payout event count',
                 thsEvent !== null && !thsEvent.allowanceUsed &&
-                thsEvent.chargedEvents===thsEvent.deferredEvents &&
-                close(thsEvent.difference, thsEvent.deferredEvents*thsFixture.payout));
-            const monthlyPending={...month,increment:2,soldIncrements:1,
-                liveBonus:{...month.liveBonus,increment:1}};
-            const monthlyPendingEv=churnEventDifference(monthlyPending,98,9);
+                thsEvent.chargedEvents === thsEvent.deferredEvents &&
+                close(thsEvent.difference, thsEvent.deferredEvents * thsFixture.payout));
+            const monthlyPending = {
+                ...month, increment: 2, soldIncrements: 1,
+                liveBonus: { ...month.liveBonus, increment: 1 }
+            };
+            const monthlyPendingEv = churnEventDifference(monthlyPending, 98, 9);
             check('Pending 31-day holding also uses ticker payout events',
                 monthlyPendingEv !== null && !monthlyPendingEv.allowanceUsed &&
-                monthlyPendingEv.chargedEvents===monthlyPendingEv.deferredEvents);
+                monthlyPendingEv.chargedEvents === monthlyPendingEv.deferredEvents);
             check('Active increments do not invoke fallback estimates',
                 multiEv !== null && !multiEv.allowanceUsed &&
-                multiEv.chargedEvents===multiEv.deferredEvents);
+                multiEv.chargedEvents === multiEv.deferredEvents);
             check('Pending-increment estimate never adds duplicate payouts',
                 thsEvent !== null && close(thsEvent.difference,
-                thsEvent.deferredEvents*thsFixture.payout*thsFixture.soldIncrements));
+                    thsEvent.deferredEvents * thsFixture.payout * thsFixture.soldIncrements));
             check('Pending status alone cannot change scheduled event counts',
                 thsEvent !== null &&
-                thsEvent.deferredEvents===churnEventDifference({...thsFixture,
-                  liveBonus:{...thsFixture.liveBonus,increment:2}},98,9)?.deferredEvents);
+                thsEvent.deferredEvents === churnEventDifference({
+                    ...thsFixture,
+                    liveBonus: { ...thsFixture.liveBonus, increment: 2 }
+                }, 98, 9)?.deferredEvents);
             const oneCalendarEvent = churnEventDifference({
-                ...thsFixture,liveBonus:{...thsFixture.liveBonus,daysLeft:6}}, 10, 8);
+                ...thsFixture, liveBonus: { ...thsFixture.liveBonus, daysLeft: 6 }
+            }, 10, 8);
             check('No arbitrary three-payout minimum for a pending block',
                 oneCalendarEvent !== null && oneCalendarEvent.chargedEvents < 3 &&
                 oneCalendarEvent.chargedEvents === oneCalendarEvent.deferredEvents);
-            const readyMulti=fixture('READY_MULTI',1000,7,7,10,true);
-            readyMulti.liveBonus.increment=3;readyMulti.increment=3;
-            const readyMultiEv=churnEventDifference(readyMulti,90,9);
+            const readyMulti = fixture('READY_MULTI', 1000, 7, 7, 10, true);
+            readyMulti.liveBonus.increment = 3; readyMulti.increment = 3;
+            const readyMultiEv = churnEventDifference(readyMulti, 90, 9);
             check('READY multi-increment payouts are modeled after assumed collection',
-                readyMultiEv !== null && readyMultiEv.holdEvents===12 && close(readyMultiEv.difference,30));
-            const partialCycle={...multi,soldIncrements:1};
-            const partialEv=churnEventDifference(partialCycle,98,9);
+                readyMultiEv !== null && readyMultiEv.holdEvents === 12 && close(readyMultiEv.difference, 30));
+            const partialCycle = { ...multi, soldIncrements: 1 };
+            const partialEv = churnEventDifference(partialCycle, 98, 9);
             check('Partial sale retains existing payout calendar',
-                partialEv !== null && partialEv.retainedIncrements===1 &&
-                partialEv.firstRestoredPayout===22 && close(partialEv.difference,30));
-            const fullEv=churnEventDifference({...multi,soldIncrements:2},98,9);
+                partialEv !== null && partialEv.retainedIncrements === 1 &&
+                partialEv.firstRestoredPayout === 22 && close(partialEv.difference, 30));
+            const fullEv = churnEventDifference({ ...multi, soldIncrements: 2 }, 98, 9);
             check('Full liquidation starts new ticker payout clock',
-                fullEv !== null && fullEv.retainedIncrements===0 &&
-                fullEv.firstRestoredPayout===16);
-            const partialMonth={...month,increment:3,soldIncrements:1,
-                liveBonus:{...month.liveBonus,increment:3}};
-            const partialMonthEv=churnEventDifference(partialMonth,98,9);
+                fullEv !== null && fullEv.retainedIncrements === 0 &&
+                fullEv.firstRestoredPayout === 16);
+            const partialMonth = {
+                ...month, increment: 3, soldIncrements: 1,
+                liveBonus: { ...month.liveBonus, increment: 3 }
+            };
+            const partialMonthEv = churnEventDifference(partialMonth, 98, 9);
             check('31-day retained blocks stay on original calendar',
-                partialMonthEv!==null && partialMonthEv.retainedIncrements===2 &&
-                partialMonthEv.firstRestoredPayout===46);
+                partialMonthEv !== null && partialMonthEv.retainedIncrements === 2 &&
+                partialMonthEv.firstRestoredPayout === 46);
             check('Retained 7-day clock counts exactly three displaced payouts',
-                partialEv!==null && partialEv.holdEvents===14 &&
-                partialEv.churnEvents===11 && partialEv.deferredEvents===3);
+                partialEv !== null && partialEv.holdEvents === 14 &&
+                partialEv.churnEvents === 11 && partialEv.deferredEvents === 3);
             check('Retained 31-day clock skips only first scheduled payout',
-                partialMonthEv!==null && partialMonthEv.holdEvents===3 &&
-                partialMonthEv.churnEvents===2 &&
-                close(partialMonthEv.difference,25));
+                partialMonthEv !== null && partialMonthEv.holdEvents === 3 &&
+                partialMonthEv.churnEvents === 2 &&
+                close(partialMonthEv.difference, 25));
             check('Partial loss charges only sold increment',
-                partialEv!==null && close(partialEv.difference,
-                (partialEv.holdEvents-partialEv.churnEvents)*partialCycle.payout));
-            const neg=evaluateTciFunding({...base,cash:2000,bonus:0,eligible:[]});
-            check('Zero bonus does not fabricate a profit',neg.length===1 && neg[0].net<0);
+                partialEv !== null && close(partialEv.difference,
+                    (partialEv.holdEvents - partialEv.churnEvents) * partialCycle.payout));
+            const neg = evaluateTciFunding({ ...base, cash: 2000, bonus: 0, eligible: [] });
+            check('Zero bonus does not fabricate a profit', neg.length === 1 && neg[0].net < 0);
             // Actual purchase-window branch validation, not only arithmetic checks.
-            check('Day 9 stays WAIT',tciWindowDecision(9)==='WAIT');
-            check('Day 8 enters the acquisition evaluation',tciWindowDecision(8)==='EVALUATE');
-            check('Day 7 remains eligible',tciWindowDecision(7)==='EVALUATE');
-            check('Day 6 blocks a new unactivated purchase',tciWindowDecision(6)==='TOO_LATE');
+            check('Day 9 stays WAIT', tciWindowDecision(9) === 'WAIT');
+            check('Day 8 enters the acquisition evaluation', tciWindowDecision(8) === 'EVALUATE');
+            check('Day 7 remains eligible', tciWindowDecision(7) === 'EVALUATE');
+            check('Day 6 blocks a new unactivated purchase', tciWindowDecision(6) === 'TOO_LATE');
             check('Existing TCI holding routes to owned review regardless of window',
-                tciWindowDecision(40,true)==='OWNED_REVIEW');
+                tciWindowDecision(40, true) === 'OWNED_REVIEW');
             check('A cash-financed positive case is distinguished from WAIT',
-                tciFundingOutcome(noSales)==='POTENTIAL_ADVANTAGE');
-            const negative=evaluateTciFunding({...base,cash:2000,bonus:0,eligible:[]});
+                tciFundingOutcome(noSales) === 'POTENTIAL_ADVANTAGE');
+            const negative = evaluateTciFunding({ ...base, cash: 2000, bonus: 0, eligible: [] });
             check('A fully funded but negative-margin case is rejected',
-                tciFundingOutcome(negative)==='UNPROFITABLE');
+                tciFundingOutcome(negative) === 'UNPROFITABLE');
             check('An unfundable purchase is reported instead of invented',
-                tciFundingOutcome(evaluateTciFunding({...base,cash:1,eligible:[]}))==='UNFUNDED');
+                tciFundingOutcome(evaluateTciFunding({ ...base, cash: 1, eligible: [] })) === 'UNFUNDED');
             // Verify one-cycle dollar break-even incorporates actual benefit resets.
-            const sevenDayCase=fixture('ITEM',1000,7,6,200);
-            const cashMonthCase=fixture('CASH',1000,31,30,400);
-            const realCycle=evaluateTciFunding({eligible:[sevenDayCase,cashMonthCase],
-                cash:5,tciCost:1900,bonus:5000,duration:90,daysToMaturity:8});
-            const both=realCycle.find(r=>r.picked.length===2);
+            const sevenDayCase = fixture('ITEM', 1000, 7, 6, 200);
+            const cashMonthCase = fixture('CASH', 1000, 31, 30, 400);
+            const realCycle = evaluateTciFunding({
+                eligible: [sevenDayCase, cashMonthCase],
+                cash: 5, tciCost: 1900, bonus: 5000, duration: 90, daysToMaturity: 8
+            });
+            const both = realCycle.find(r => r.picked.length === 2);
             check('One-cycle costs include seven-day and 31-day payout resets',
-                !!both && both.lostBenefits>0 && close(both.totalChurnCost,both.lostBenefits+both.fees));
+                !!both && both.lostBenefits > 0 && close(both.totalChurnCost, both.lostBenefits + both.fees));
             check('Break-even bank bonus equals modeled real churn costs',
-                !!both && close(both.breakEvenBankBonus,both.totalChurnCost) &&
-                close(both.net,5000-both.breakEvenBankBonus));
-            const exactBreakEven=both ? evaluateTciFunding({eligible:[sevenDayCase,cashMonthCase],
-                cash:5,tciCost:1900,bonus:both.breakEvenBankBonus,duration:90,daysToMaturity:8})
-                .find(r=>r.picked.length===2) : null;
+                !!both && close(both.breakEvenBankBonus, both.totalChurnCost) &&
+                close(both.net, 5000 - both.breakEvenBankBonus));
+            const exactBreakEven = both ? evaluateTciFunding({
+                eligible: [sevenDayCase, cashMonthCase],
+                cash: 5, tciCost: 1900, bonus: both.breakEvenBankBonus, duration: 90, daysToMaturity: 8
+            })
+                .find(r => r.picked.length === 2) : null;
             check('At exact break-even, churn is not a positive opportunity',
-                !!exactBreakEven && Math.abs(exactBreakEven.net)<1e-7);
+                !!exactBreakEven && Math.abs(exactBreakEven.net) < 1e-7);
             // Artificial complete TCI block; shares never touch the live portfolio.
-            const ownedCase={shares:1500000,required:1500000,blockValue:1000,
-                annualBonus:80,strategicTarget:'',liquidCash:10,feeRate:0.001};
-            const better=evaluateOwnedTciSale({...ownedCase,
-                opportunities:[{acronym:'BETTER',cost:999,yearly:150}]});
+            const ownedCase = {
+                shares: 1500000, required: 1500000, blockValue: 1000,
+                annualBonus: 80, liquidCash: 10, feeRate: 0.001
+            };
+            const better = evaluateOwnedTciSale({
+                ...ownedCase,
+                opportunities: [{ acronym: 'BETTER', cost: 999, yearly: 150 }]
+            });
             check('Synthetic owned TCI identifies an affordable superior replacement',
-                better.status==='REVIEW_SELL' && close(better.saleCash,999) &&
-                close(better.improvement,70) && close(better.saleFee,1));
-            const worse=evaluateOwnedTciSale({...ownedCase,
-                opportunities:[{acronym:'LOWER',cost:999,yearly:50}]});
+                better.status === 'REVIEW_SELL' && close(better.saleCash, 999) &&
+                close(better.improvement, 70) && close(better.saleFee, 1));
+            const worse = evaluateOwnedTciSale({
+                ...ownedCase,
+                opportunities: [{ acronym: 'LOWER', cost: 999, yearly: 50 }]
+            });
             check('Synthetic owned TCI stays HOLD when replacement earns less',
-                worse.status==='HOLD' && close(worse.improvement,-30));
-            const protectedCase=evaluateOwnedTciSale({...ownedCase,strategicTarget:'TCI',
-                opportunities:[{acronym:'BETTER',cost:999,yearly:150}]});
-            check('Synthetic TCI Strategic Target prevents sale consideration',
-                protectedCase.status==='PROTECTED');
-            const unfundableOwned=evaluateOwnedTciSale({...ownedCase,liquidCash:0,
-                opportunities:[{acronym:'TOO_EXPENSIVE',cost:1001,yearly:150}]});
+                worse.status === 'HOLD' && close(worse.improvement, -30));
+
+            const unfundableOwned = evaluateOwnedTciSale({
+                ...ownedCase, liquidCash: 0,
+                opportunities: [{ acronym: 'TOO_EXPENSIVE', cost: 1001, yearly: 150 }]
+            });
             check('Owned TCI review rejects replacement outside available proceeds',
-                unfundableOwned.status==='NO_REPLACEMENT');
-            const partial=evaluateOwnedTciSale({...ownedCase,shares:1499999,
-                opportunities:[{acronym:'BETTER',cost:999,yearly:150}]});
+                unfundableOwned.status === 'NO_REPLACEMENT');
+            const partial = evaluateOwnedTciSale({
+                ...ownedCase, shares: 1499999,
+                opportunities: [{ acronym: 'BETTER', cost: 999, yearly: 150 }]
+            });
             check('Partial TCI position cannot be treated as a completed block',
-                partial.status==='NOT_OWNED');
+                partial.status === 'NOT_OWNED');
             // The integration gate is tested with a controlled substitute for
             // the stable optimizer; these fixtures never touch the real account.
             // Income accounting: counting only builder purchases is incorrect
             // whenever a completed, valued block survives simulated liquidation.
             // Fixed cash stock TCT: 1m per 31 days, first block 100k shares.
-            const tctYearly = annualValue(STOCKS.TCT,'TCT');
-            const heldIncome = calculatePortfolioAnnualIncome({TCT:100000},{TCT:{price:100}});
+            const tctYearly = annualValue(STOCKS.TCT, 'TCT');
+            const heldIncome = calculatePortfolioAnnualIncome({ TCT: 100000 }, { TCT: { price: 100 } });
             check('Retained completed monetary block counts toward annual income',
                 heldIncome.annualIncome === tctYearly);
-            const twoBlocks = calculatePortfolioAnnualIncome({TCT:300000},{TCT:{price:100}});
+            const twoBlocks = calculatePortfolioAnnualIncome({ TCT: 300000 }, { TCT: { price: 100 } });
             check('Two completed increments count twice, not once',
-                twoBlocks.annualIncome === 2*tctYearly);
-            const partialOnly = calculatePortfolioAnnualIncome({TCT:99999},{TCT:{price:100}});
-            check('Uncompleted partial block adds no payout income',partialOnly.annualIncome===0);
+                twoBlocks.annualIncome === 2 * tctYearly);
+            const partialOnly = calculatePortfolioAnnualIncome({ TCT: 99999 }, { TCT: { price: 100 } });
+            check('Uncompleted partial block adds no payout income', partialOnly.annualIncome === 0);
             // Complete synthetic portfolios: the production transaction builder
             // requires holdings, not only an annual-income estimate.
-            const scenario=(cash)=>({idealPortfolio: cash>1000
-                ? {yearlyIncome:160,cashRemaining:109,holdings:{ALT:900}}
-                : {yearlyIncome:100,cashRemaining:10,holdings:{TCI:1500000}}});
-            const integratedBase={owned:{TCI:1500000},liquidCash:10,
-                byAcronym:{TCI:{price:1000/1500000},ALT:{price:1}},strategicSaleLimits:{},
-                strategicTarget:'',annualBonus:20,bankDaysLeft:30,buildStable:scenario};
-            const integratedBetter=evaluateTciIntegratedPortfolio(integratedBase);
+            const scenario = (cash) => ({
+                idealPortfolio: cash > 1000
+                    ? { yearlyIncome: 160, cashRemaining: 109, holdings: { ALT: 900 } }
+                    : { yearlyIncome: 100, cashRemaining: 10, holdings: { TCI: 1500000 } }
+            });
+            const integratedBase = {
+                owned: { TCI: 1500000 }, liquidCash: 10,
+                byAcronym: { TCI: { price: 1000 / 1500000 }, ALT: { price: 1 } }, strategicSaleLimits: {},
+                strategicTarget: '', annualBonus: 20, bankDaysLeft: 30, buildStable: scenario
+            };
+            const integratedBetter = evaluateTciIntegratedPortfolio(integratedBase);
             check('Integrated portfolio scenario identifies improvement over holding TCI',
-                integratedBetter.status==='REVIEW_SELL' && close(integratedBetter.improvement,40));
-            check('Integrated portfolio scenario preserves TCI strategic target',
-                evaluateTciIntegratedPortfolio({...integratedBase,strategicTarget:'TCI'}).status==='PROTECTED');
+                integratedBetter.status === 'REVIEW_SELL' && close(integratedBetter.improvement, 40));
             check('Integrated portfolio scenario protects the imminent bank window',
-                evaluateTciIntegratedPortfolio({...integratedBase,bankDaysLeft:8}).status==='BANK_WINDOW_PROTECTED');
+                evaluateTciIntegratedPortfolio({ ...integratedBase, bankDaysLeft: 8 }).status === 'BANK_WINDOW_PROTECTED');
             check('Integrated portfolio scenario rejects missing bonus evidence',
-                evaluateTciIntegratedPortfolio({...integratedBase,annualBonus:null}).status==='MISSING_EVIDENCE');
+                evaluateTciIntegratedPortfolio({ ...integratedBase, annualBonus: null }).status === 'MISSING_EVIDENCE');
             check('Integrated portfolio scenario rejects a partial TCI block',
-                evaluateTciIntegratedPortfolio({...integratedBase,owned:{TCI:1499999}}).status==='NOT_ONE_BLOCK');
+                evaluateTciIntegratedPortfolio({ ...integratedBase, owned: { TCI: 1499999 } }).status === 'NOT_ONE_BLOCK');
             // v6.3.17: Validate the final shadow-to-recommendation gate with
             // the identical integrated evaluator used in the live Why? panel.
-            const holdScenario=(cash)=>({idealPortfolio: cash>1000
-                ? {yearlyIncome:110,cashRemaining:109,holdings:{ALT:900}}
-                : {yearlyIncome:100,cashRemaining:10,holdings:{TCI:1500000}}});
-            const gain=evaluateTciIntegratedPortfolio(integratedBase);
+            const holdScenario = (cash) => ({
+                idealPortfolio: cash > 1000
+                    ? { yearlyIncome: 110, cashRemaining: 109, holdings: { ALT: 900 } }
+                    : { yearlyIncome: 100, cashRemaining: 10, holdings: { TCI: 1500000 } }
+            });
+            const gain = evaluateTciIntegratedPortfolio(integratedBase);
             check('Final gate recognizes financially superior replacement as review only',
-                assessTciRebalanceGate(gain)==='REVIEW_SELL_ONLY');
-            const noGain=evaluateTciIntegratedPortfolio({...integratedBase,buildStable:holdScenario});
+                assessTciRebalanceGate(gain) === 'REVIEW_SELL_ONLY');
+            const noGain = evaluateTciIntegratedPortfolio({ ...integratedBase, buildStable: holdScenario });
             check('Final gate returns HOLD when keeping TCI earns more',
-                noGain.status==='HOLD' && assessTciRebalanceGate(noGain)==='HOLD');
-            check('Final gate does not bypass Strategic Target protection',
-                assessTciRebalanceGate(evaluateTciIntegratedPortfolio({...integratedBase,
-                    strategicTarget:'TCI'}))==='PROTECTED');
+                noGain.status === 'HOLD' && assessTciRebalanceGate(noGain) === 'HOLD');
+
             check('Final gate protects eight-day bank window',
-                assessTciRebalanceGate(evaluateTciIntegratedPortfolio({...integratedBase,
-                    bankDaysLeft:8}))==='PROTECTED');
+                assessTciRebalanceGate(evaluateTciIntegratedPortfolio({
+                    ...integratedBase,
+                    bankDaysLeft: 8
+                })) === 'PROTECTED');
             check('Final gate rejects missing investment valuation',
-                assessTciRebalanceGate(evaluateTciIntegratedPortfolio({...integratedBase,
-                    annualBonus:NaN}))==='INSUFFICIENT_EVIDENCE');
+                assessTciRebalanceGate(evaluateTciIntegratedPortfolio({
+                    ...integratedBase,
+                    annualBonus: NaN
+                })) === 'INSUFFICIENT_EVIDENCE');
             check('Final gate rejects partial TCI ownership',
-                assessTciRebalanceGate(evaluateTciIntegratedPortfolio({...integratedBase,
-                    owned:{TCI:1499999}}))==='NOT_APPLICABLE');
+                assessTciRebalanceGate(evaluateTciIntegratedPortfolio({
+                    ...integratedBase,
+                    owned: { TCI: 1499999 }
+                })) === 'NOT_APPLICABLE');
             check('Final gate never promotes an incomplete sell result',
-                assessTciRebalanceGate({status:'REVIEW_SELL',improvement:50,
-                    purchaseCost:900})==='INSUFFICIENT_EVIDENCE');
+                assessTciRebalanceGate({
+                    status: 'REVIEW_SELL', improvement: 50,
+                    purchaseCost: 900
+                }) === 'INSUFFICIENT_EVIDENCE');
             check('Synthetic integration never changes the live owned-share fixture',
-                integratedBase.owned.TCI===1500000 && integratedBase.liquidCash===10);
+                integratedBase.owned.TCI === 1500000 && integratedBase.liquidCash === 10);
             // v6.3.20: Exercise the ACTUAL live authorization gate, after the
             // integrated portfolio evaluator generates the transaction list.
             // Financial amounts are synthetic Torn dollars, never live holdings.
-            const billion=1000000000;
-            const liveFixtureBuild=(cash)=>cash>1.8*billion
-                ? {idealPortfolio:{yearlyIncome:160000000,cashRemaining:348200000,
-                    holdings:{ALT:1500000000}}}
-                : {idealPortfolio:{yearlyIncome:100000000,cashRemaining:50000000,
-                    holdings:{TCI:1500000}}};
-            const liveFixture={owned:{TCI:1500000},liquidCash:50000000,
-                byAcronym:{TCI:{price:1200},ALT:{price:1}},
-                strategicSaleLimits:{},strategicTarget:'',annualBonus:20000000,
-                bankDaysLeft:30,buildStable:liveFixtureBuild};
-            const liveSale=evaluateTciIntegratedPortfolio(liveFixture);
-            const liveApproved=authorizeLiveTciSale(liveSale,liveSale.keepIncome,1500000);
+            const billion = 1000000000;
+            const liveFixtureBuild = (cash) => cash > 1.8 * billion
+                ? {
+                    idealPortfolio: {
+                        yearlyIncome: 160000000, cashRemaining: 348200000,
+                        holdings: { ALT: 1500000000 }
+                    }
+                }
+                : {
+                    idealPortfolio: {
+                        yearlyIncome: 100000000, cashRemaining: 50000000,
+                        holdings: { TCI: 1500000 }
+                    }
+                };
+            const liveFixture = {
+                owned: { TCI: 1500000 }, liquidCash: 50000000,
+                byAcronym: { TCI: { price: 1200 }, ALT: { price: 1 } },
+                strategicSaleLimits: {}, strategicTarget: '', annualBonus: 20000000,
+                bankDaysLeft: 30, buildStable: liveFixtureBuild
+            };
+            const liveSale = evaluateTciIntegratedPortfolio(liveFixture);
+            const liveApproved = authorizeLiveTciSale(liveSale, liveSale.keepIncome, 1500000);
             check('Live gate authorizes profitable, funded synthetic TCI sale',
-                liveSale.status==='REVIEW_SELL' && liveApproved &&
-                liveSale.transactions.sells.some(s=>s.acronym==='TCI' && s.shares===1500000));
+                liveSale.status === 'REVIEW_SELL' && liveApproved &&
+                liveSale.transactions.sells.some(s => s.acronym === 'TCI' && s.shares === 1500000));
             check('Live gate accepts a small genuine positive advantage without a fixed hurdle',
-                authorizeLiveTciSale({...liveSale,improvement:1,
-                    sellIncome:liveSale.keepIncome+1},liveSale.keepIncome,1500000));
+                authorizeLiveTciSale({
+                    ...liveSale, improvement: 1,
+                    sellIncome: liveSale.keepIncome + 1
+                }, liveSale.keepIncome, 1500000));
             check('Live gate rejects exactly zero financial advantage',
-                !authorizeLiveTciSale({...liveSale,improvement:0,
-                    sellIncome:liveSale.keepIncome},liveSale.keepIncome,1500000));
+                !authorizeLiveTciSale({
+                    ...liveSale, improvement: 0,
+                    sellIncome: liveSale.keepIncome
+                }, liveSale.keepIncome, 1500000));
             check('Live gate rejects negative financial advantage',
-                !authorizeLiveTciSale({...liveSale,improvement:-1,
-                    sellIncome:liveSale.keepIncome-1},liveSale.keepIncome,1500000));
+                !authorizeLiveTciSale({
+                    ...liveSale, improvement: -1,
+                    sellIncome: liveSale.keepIncome - 1
+                }, liveSale.keepIncome, 1500000));
             check('Live gate rejects sale without a TCI sell transaction',
-                !authorizeLiveTciSale({...liveSale,transactions:{...liveSale.transactions,
-                    sells:liveSale.transactions.sells.filter(s=>s.acronym!=='TCI')}},
-                    liveSale.keepIncome,1500000));
+                !authorizeLiveTciSale({
+                    ...liveSale, transactions: {
+                        ...liveSale.transactions,
+                        sells: liveSale.transactions.sells.filter(s => s.acronym !== 'TCI')
+                    }
+                },
+                    liveSale.keepIncome, 1500000));
             check('Live gate rejects a sale with no replacement purchases',
-                !authorizeLiveTciSale({...liveSale,transactions:{...liveSale.transactions,
-                    buys:[]}},liveSale.keepIncome,1500000));
+                !authorizeLiveTciSale({
+                    ...liveSale, transactions: {
+                        ...liveSale.transactions,
+                        buys: []
+                    }
+                }, liveSale.keepIncome, 1500000));
             check('Live gate rejects insufficient replacement income',
-                !authorizeLiveTciSale(liveSale,liveSale.sellIncome,1500000));
-            const guarded=evaluateTciIntegratedPortfolio({...liveFixture,bankDaysLeft:8});
+                !authorizeLiveTciSale(liveSale, liveSale.sellIncome, 1500000));
+            const guarded = evaluateTciIntegratedPortfolio({ ...liveFixture, bankDaysLeft: 8 });
             check('Live gate preserves the eight-day TCI sale protection',
-                guarded.status==='BANK_WINDOW_PROTECTED' &&
-                !authorizeLiveTciSale(guarded,120000000,1500000));
-            const targetProtected=evaluateTciIntegratedPortfolio({...liveFixture,
-                strategicTarget:'TCI'});
-            check('Live gate preserves explicit TCI Strategic Target',
-                targetProtected.status==='PROTECTED' &&
-                !authorizeLiveTciSale(targetProtected,120000000,1500000));
+                guarded.status === 'BANK_WINDOW_PROTECTED' &&
+                !authorizeLiveTciSale(guarded, 120000000, 1500000));
+
             check('Synthetic live authorization leaves test holdings unchanged',
-                liveFixture.owned.TCI===1500000 && liveFixture.liquidCash===50000000 &&
-                liveFixture.bankDaysLeft===30);
+                liveFixture.owned.TCI === 1500000 && liveFixture.liquidCash === 50000000 &&
+                liveFixture.bankDaysLeft === 30);
             // v6.3.21: Three isolated, realistic scenarios through production
             // evaluation functions. Synthetic inputs are local to this call.
             // Neither the live portfolio nor the saved bank answer is modified.
-            const syntheticOwned = {...liveFixture.owned};
+            const syntheticOwned = { ...liveFixture.owned };
             const syntheticCash = liveFixture.liquidCash;
             const syntheticMaturity = liveFixture.bankDaysLeft;
-            const simulatedOwner = evaluateTciIntegratedPortfolio({...liveFixture,
-                owned:{...syntheticOwned,TCI:1500000},bankDaysLeft:30});
-            check('Scenario A: artificial full TCI ownership reaches live SELL decision',
-                simulatedOwner.status==='REVIEW_SELL' &&
-                authorizeLiveTciSale(simulatedOwner,simulatedOwner.keepIncome,1500000));
-            const simulatedEightDay = tciWindowDecision(8,false);
-            const simulatedEightDayFunding = evaluateTciFunding({
-                eligible:[],cash:2000,tciCost:1000,bonus:100,
-                duration:90,daysToMaturity:8,feeRate:0.001});
-            check('Scenario B: fast-forward to 8 days opens the actual purchase window',
-                simulatedEightDay==='EVALUATE' &&
-                tciFundingOutcome(simulatedEightDayFunding)==='POTENTIAL_ADVANTAGE' &&
-                simulatedEightDayFunding[0]?.net===99);
-            const simulatedOwnedEightDay = evaluateTciIntegratedPortfolio({
-                ...liveFixture,owned:{...syntheticOwned,TCI:1500000},bankDaysLeft:8});
-            check('Scenario C: owned TCI plus 8-day maturity blocks an early sale',
-                tciWindowDecision(8,true)==='OWNED_REVIEW' &&
-                simulatedOwnedEightDay.status==='BANK_WINDOW_PROTECTED' &&
-                !authorizeLiveTciSale(simulatedOwnedEightDay,120000000,1500000));
-            check('Scenario boundary: day 9 waits and day 6 is too late to activate',
-                tciWindowDecision(9,false)==='WAIT' &&
-                tciWindowDecision(6,false)==='TOO_LATE');
-            check('Synthetic scenarios leave their source holdings and dates intact',
-                liveFixture.owned.TCI===syntheticOwned.TCI &&
-                liveFixture.liquidCash===syntheticCash &&
-                liveFixture.bankDaysLeft===syntheticMaturity);
-            // Release-candidate adversarial tests: no external user fixture.
-            const rangeCase=(bonus,fees,minLoss,maxLoss)=>({
-                conservative:bonus-fees-maxLoss, optimistic:bonus-fees-minLoss
+            const simulatedOwner = evaluateTciIntegratedPortfolio({
+                ...liveFixture,
+                owned: { ...syntheticOwned, TCI: 1500000 }, bankDaysLeft: 30
             });
-            const positive=rangeCase(100,10,15,25);
-            const negativeRange=rangeCase(20,10,25,35);
-            const crossing=rangeCase(40,10,15,35);
+            check('Scenario A: artificial full TCI ownership reaches live SELL decision',
+                simulatedOwner.status === 'REVIEW_SELL' &&
+                authorizeLiveTciSale(simulatedOwner, simulatedOwner.keepIncome, 1500000));
+            const simulatedEightDay = tciWindowDecision(8, false);
+            const simulatedEightDayFunding = evaluateTciFunding({
+                eligible: [], cash: 2000, tciCost: 1000, bonus: 100,
+                duration: 90, daysToMaturity: 8, feeRate: 0.001
+            });
+            check('Scenario B: fast-forward to 8 days opens the actual purchase window',
+                simulatedEightDay === 'EVALUATE' &&
+                tciFundingOutcome(simulatedEightDayFunding) === 'POTENTIAL_ADVANTAGE' &&
+                simulatedEightDayFunding[0]?.net === 99);
+            const simulatedOwnedEightDay = evaluateTciIntegratedPortfolio({
+                ...liveFixture, owned: { ...syntheticOwned, TCI: 1500000 }, bankDaysLeft: 8
+            });
+            check('Scenario C: owned TCI plus 8-day maturity blocks an early sale',
+                tciWindowDecision(8, true) === 'OWNED_REVIEW' &&
+                simulatedOwnedEightDay.status === 'BANK_WINDOW_PROTECTED' &&
+                !authorizeLiveTciSale(simulatedOwnedEightDay, 120000000, 1500000));
+            check('Scenario boundary: day 9 waits and day 6 is too late to activate',
+                tciWindowDecision(9, false) === 'WAIT' &&
+                tciWindowDecision(6, false) === 'TOO_LATE');
+            check('Synthetic scenarios leave their source holdings and dates intact',
+                liveFixture.owned.TCI === syntheticOwned.TCI &&
+                liveFixture.liquidCash === syntheticCash &&
+                liveFixture.bankDaysLeft === syntheticMaturity);
+            // Release-candidate adversarial tests: no external user fixture.
+            const rangeCase = (bonus, fees, minLoss, maxLoss) => ({
+                conservative: bonus - fees - maxLoss, optimistic: bonus - fees - minLoss
+            });
+            const positive = rangeCase(100, 10, 15, 25);
+            const negativeRange = rangeCase(20, 10, 25, 35);
+            const crossing = rangeCase(40, 10, 15, 35);
             check('RC: positive profit range is ordered and wholly positive',
-                positive.conservative===65 && positive.optimistic===75);
+                positive.conservative === 65 && positive.optimistic === 75);
             check('RC: negative profit range is ordered and wholly negative',
-                negativeRange.conservative===-25 && negativeRange.optimistic===-15);
+                negativeRange.conservative === -25 && negativeRange.optimistic === -15);
             check('RC: crossing break-even is disclosed, not silently accepted',
-                crossing.conservative===-5 && crossing.optimistic===15);
-            const grnDay1=churnEventDifference({
-                symbol:'GRN',increment:1,soldIncrements:1,days:31,payout:4000000,
-                liveBonus:{frequency:31,daysLeft:1,increment:1,available:false}
-            },98,9);
-            const grnDay15=churnEventDifference({
-                symbol:'GRN',increment:1,soldIncrements:1,days:31,payout:4000000,
-                liveBonus:{frequency:31,daysLeft:15,increment:1,available:false}
-            },98,9);
-            const grnDay30=churnEventDifference({
-                symbol:'GRN',increment:1,soldIncrements:1,days:31,payout:4000000,
-                liveBonus:{frequency:31,daysLeft:30,increment:1,available:false}
-            },98,9);
+                crossing.conservative === -5 && crossing.optimistic === 15);
+            const grnDay1 = churnEventDifference({
+                symbol: 'GRN', increment: 1, soldIncrements: 1, days: 31, payout: 4000000,
+                liveBonus: { frequency: 31, daysLeft: 1, increment: 1, available: false }
+            }, 98, 9);
+            const grnDay15 = churnEventDifference({
+                symbol: 'GRN', increment: 1, soldIncrements: 1, days: 31, payout: 4000000,
+                liveBonus: { frequency: 31, daysLeft: 15, increment: 1, available: false }
+            }, 98, 9);
+            const grnDay30 = churnEventDifference({
+                symbol: 'GRN', increment: 1, soldIncrements: 1, days: 31, payout: 4000000,
+                liveBonus: { frequency: 31, daysLeft: 30, increment: 1, available: false }
+            }, 98, 9);
             check('RC: 31-day boundary event counts are finite, nonnegative',
-                [grnDay1,grnDay15,grnDay30].every(ev=>
-                    ev && Number.isInteger(ev.deferredEvents) && ev.deferredEvents>=0));
-            const zeroChange=rangeCase(0,0,0,0);
+                [grnDay1, grnDay15, grnDay30].every(ev =>
+                    ev && Number.isInteger(ev.deferredEvents) && ev.deferredEvents >= 0));
+            const zeroChange = rangeCase(0, 0, 0, 0);
             check('RC: no transactions and no bonus cannot invent profit',
-                zeroChange.conservative===0 && zeroChange.optimistic===0);
-            const tciFixtureCheck=buildGenericTciFixture([{id:7,shares:450000,
-                bonus:{available:false,increment:1,progress:2,frequency:7}}]);
+                zeroChange.conservative === 0 && zeroChange.optimistic === 0);
+            const tciFixtureCheck = buildGenericTciFixture([{
+                id: 7, shares: 450000,
+                bonus: { available: false, increment: 1, progress: 2, frequency: 7 }
+            }]);
             check('RC: synthetic TCI source leaves live input untouched',
-                tciFixtureCheck.stocks.find(e=>e.id===2)?.shares===1500000 &&
-                tciFixtureCheck.stocks.find(e=>e.id===7)?.shares===450000 &&
-                tciFixtureCheck.stocks.every(e=>!('transactions' in e)));
-            const failed=checks.filter(([,ok])=>!ok);
-            return `<b>TCI CONTROLLED MODEL TEST — ${failed.length?'FAIL':'PASS'} (${checks.length-failed.length}/${checks.length})</b>
+                tciFixtureCheck.stocks.find(e => e.id === 2)?.shares === 1500000 &&
+                tciFixtureCheck.stocks.find(e => e.id === 7)?.shares === 450000 &&
+                tciFixtureCheck.stocks.every(e => !('transactions' in e)));
+            const failed = checks.filter(([, ok]) => !ok);
+            return `<b>TCI CONTROLLED MODEL TEST — ${failed.length ? 'FAIL' : 'PASS'} (${checks.length - failed.length}/${checks.length})</b>
                 <div>Offline synthetic fixtures; your bank maturity, saved settings, holdings, and recommendations were not changed.</div>
-                <details open><summary>Checks</summary>${checks.map(([name,ok])=>
-                `<div style="color:${ok?'#a8d6b3':'#ffaaa6'};">${ok?'✓':'✗'} ${churnEsc(name)}</div>`).join('')}</details>`;
+                <details open><summary>Checks</summary>${checks.map(([name, ok]) =>
+                `<div style="color:${ok ? '#a8d6b3' : '#ffaaa6'};">${ok ? '✓' : '✗'} ${churnEsc(name)}</div>`).join('')}</details>`;
         };
         // Test laboratory: NO embedded user portfolio or transaction history.
         // Synthetic input starts from a fresh live snapshot and adjusts only
@@ -3658,39 +4114,39 @@ ${createBrainHeader()}
             const tci = stocks.find(entry => entry.id === 2);
             const syntheticTCI = {
                 id: 2, shares: 1500000,
-                bonus: {available:true,increment:1,progress:7,frequency:7}
+                bonus: { available: true, increment: 1, progress: 7, frequency: 7 }
             };
             if (tci) Object.assign(tci, syntheticTCI);
             else stocks.push(syntheticTCI);
-            return {stocks};
+            return { stocks };
         };
         const testSourceSelect = document.getElementById('wes-churn-test-source');
         const testSourceBanner = document.getElementById('wes-churn-test-banner');
         if (testSourceSelect) {
-            testSourceSelect.value='live';
+            testSourceSelect.value = 'live';
             testSourceSelect.addEventListener('change', () => {
-                const testing=testSourceSelect.value!=='live';
-                if (testSourceBanner) testSourceBanner.style.display=testing?'block':'none';
-                churnResult.textContent=testing?'TEST ONLY — source selected for next scan. No portfolio or settings changed.':'LIVE selected — actual Torn holdings will be used on next scan.';
+                const testing = testSourceSelect.value !== 'live';
+                if (testSourceBanner) testSourceBanner.style.display = testing ? 'block' : 'none';
+                churnResult.textContent = testing ? 'TEST ONLY — source selected for next scan. No portfolio or settings changed.' : 'LIVE selected — actual Torn holdings will be used on next scan.';
             });
         }
         churnButton.addEventListener('click', async (event) => {
             // Hold Shift for a one-run live-data simulation of the 8-day window.
             // Alt retains the deterministic synthetic regression tests.
             // Neither mode changes the bank API result, saved settings, or optimizer.
-            const simulateEightDays = event.shiftKey && !event.altKey && (testSourceSelect?.value||'live')==='live';
+            const simulateEightDays = event.shiftKey && !event.altKey && (testSourceSelect?.value || 'live') === 'live';
             // Synthetic full TCI ownership, valued against the actual portfolio.
             // Run once on Shift+Alt; never persist artificial shares or trades.
             const selectedTestSource = testSourceSelect?.value || 'live';
             // Legacy Shift+Alt continues to run the capital-funded round trip.
-            const simulateOwnedTci = selectedTestSource==='roundtrip' || (event.shiftKey && event.altKey && selectedTestSource==='live');
-            const simulateSyntheticTci = selectedTestSource==='synthetic' || selectedTestSource==='compare';
+            const simulateOwnedTci = selectedTestSource === 'roundtrip' || (event.shiftKey && event.altKey && selectedTestSource === 'live');
+            const simulateSyntheticTci = selectedTestSource === 'synthetic' || selectedTestSource === 'compare';
             if (event.altKey && !simulateOwnedTci && !simulateSyntheticTci) {
                 try {
-                    churnResult.innerHTML=runTciControlledTests();
+                    churnResult.innerHTML = runTciControlledTests();
                 } catch (error) {
                     console.error('[The Brain] TCI controlled test crashed:', error);
-                    churnResult.textContent='TCI CONTROLLED MODEL TEST — ERROR: '+
+                    churnResult.textContent = 'TCI CONTROLLED MODEL TEST — ERROR: ' +
                         (error?.message || String(error));
                 }
                 return;
@@ -3704,17 +4160,17 @@ ${createBrainHeader()}
             churnResult.textContent = 'Reading current stock holdings and live reward prices…';
             try {
                 const [marketResult, portfolioResult] = await Promise.all([
-                    api(`https://api.torn.com/torn/?selections=stocks&key=${encodeURIComponent(key)}`, {label:'Churn stock prices',timeoutMs:API_TIMEOUTS.stocks}),
-                    api(`https://api.torn.com/user/?selections=stocks&key=${encodeURIComponent(key)}`, {label:'Churn holdings',timeoutMs:API_TIMEOUTS.portfolio})
+                    api(`https://api.torn.com/torn/?selections=stocks&key=${encodeURIComponent(key)}`, { label: 'Churn stock prices', timeoutMs: API_TIMEOUTS.stocks }),
+                    api(`https://api.torn.com/user/?selections=stocks&key=${encodeURIComponent(key)}`, { label: 'Churn holdings', timeoutMs: API_TIMEOUTS.portfolio })
                 ]);
-                const {byAcronym,idToAcronym} = normalizeMarketStocks(marketResult?.data?.stocks || {});
-                const realOwned=normalizeOwnedShares(portfolioResult?.data?.stocks || {},idToAcronym);
+                const { byAcronym, idToAcronym } = normalizeMarketStocks(marketResult?.data?.stocks || {});
+                const realOwned = normalizeOwnedShares(portfolioResult?.data?.stocks || {}, idToAcronym);
                 // Only request v2 for simulated modes; source stays genuinely LIVE otherwise.
-                let syntheticFixture=null;
+                let syntheticFixture = null;
                 if (simulateSyntheticTci) {
-                    const realV2=await api(`https://api.torn.com/v2/user/stocks?key=${encodeURIComponent(key)}`,
-                        {label:'Live source for isolated TCI test',timeoutMs:API_TIMEOUTS.portfolio});
-                    syntheticFixture=buildGenericTciFixture(realV2?.data?.stocks);
+                    const realV2 = await api(`https://api.torn.com/v2/user/stocks?key=${encodeURIComponent(key)}`,
+                        { label: 'Live source for isolated TCI test', timeoutMs: API_TIMEOUTS.portfolio });
+                    syntheticFixture = buildGenericTciFixture(realV2?.data?.stocks);
                     // A missing or incomplete v2 response must not become an
                     // invented replacement for the player's actual portfolio.
                     if (!Array.isArray(realV2?.data?.stocks) || !realV2.data.stocks.length) {
@@ -3724,138 +4180,80 @@ ${createBrainHeader()}
                 // Source selector affects CHURN diagnostics only. LIVE is always the
                 // default after reload, and ordinary Analyze Portfolio is untouched.
                 const owned = simulateSyntheticTci
-                    ? {...realOwned, TCI:1500000}
+                    ? { ...realOwned, TCI: 1500000 }
                     : realOwned;
                 // API v2 provides activated payout increments, benefit progress and readiness;
                 // its bonus.increment is NOT the number of completed ownership blocks. The legacy
                 // stock endpoint is retained for compatibility with the normal optimizer.
                 // If v2 fails, use NO guessed countdowns and show the limitation.
-                let v2BonusBySymbol = new Map();
-                let bonusReadStatus = 'Live payout progress unavailable; no countdown assumed.';
-                try {
-                    const v2 = simulateSyntheticTci ? {data:syntheticFixture} :
-                        await api(`https://api.torn.com/v2/user/stocks?key=${encodeURIComponent(key)}`, {label:'Churn benefit countdowns',timeoutMs:API_TIMEOUTS.portfolio});
-                    const stockEntries = simulateSyntheticTci
-                        ? syntheticFixture.stocks
-                        : (Array.isArray(v2?.data?.stocks) ? v2.data.stocks : []);
-                    for (const item of stockEntries) {
-                        const symbol = idToAcronym[Number(item.id)];
-                        const b = item.bonus;
-                        if (!symbol || !b) continue;
-                        const frequency = Number(b.frequency), progress = Number(b.progress);
-                        if (!(frequency > 0) || !Number.isFinite(progress) || progress < 0 || progress > frequency) continue;
-                        v2BonusBySymbol.set(symbol, {
-                            frequency, progress, available:b.available === true,
-                            increment:Number(b.increment),
-                            daysLeft:b.available === true ? 0 : Math.max(0,frequency-progress)
-                        });
-                    }
-                    bonusReadStatus = `${v2BonusBySymbol.size} current payout countdown(s) received from Torn API v2.`;
-                } catch (v2err) {
-                    bonusReadStatus = `Payout countdown request failed (${String(v2err?.message||'unknown error')}); no dates were inferred.`;
-                }
+                const payoutEvidence = await readLivePayoutEvidence(
+                    key,
+                    idToAcronym
+                );
+
+                const v2BonusBySymbol = payoutEvidence.bonusBySymbol;
+                const bonusReadStatus = payoutEvidence.status;
                 // Refresh existing known market valuations; do not substitute estimated prices.
                 await refreshLiveDividendValues(key);
-                const protectedStocks = Object.entries(owned).filter(([symbol,shares]) =>
+                const protectedStocks = Object.entries(owned).filter(([symbol, shares]) =>
                     shares > 0 && STOCKS[symbol]?.rewardType === 'benefit' && symbol !== 'TCI').map(([symbol]) => symbol);
-                const eligible = [];
-                const unknown = [];
-                for (const [symbol,shares] of Object.entries(owned)) {
-                    const cfg = STOCKS[symbol];
-                    if (!cfg || !['market','cash'].includes(cfg.rewardType)) continue;
-                    const price = Number(byAcronym[symbol]?.price);
-                    const reward = rewardValueState(symbol,cfg);
-                    const completedShares = completedTarget(cfg.required, shares);
-                    // Never liquidate partial/extra shares in this test: doing so risks
-                    // double-counting progress across Torn's escalating benefit blocks.
-                    if (!(price>0) || completedShares !== shares || !(cfg.days>0) ||
-                        reward.status !== RewardValueStatus.KNOWN || !(reward.value>=0)) {
-                        unknown.push(symbol+' (price, complete-block structure or payout value unknown)');
-                        continue;
-                    }
-                    const liveBonus=v2BonusBySymbol.get(symbol) || null;
-                    const completedIncrements=completedIncrementCount(cfg.required,shares);
-                    if (!liveBonus) {
-                        unknown.push(symbol+' (live payout countdown unavailable)');
-                        continue;
-                    }
-                    if (liveBonus.frequency !== cfg.days || !Number.isFinite(liveBonus.daysLeft) || liveBonus.daysLeft < 0) {
-                        unknown.push(symbol+' (invalid live payout cycle)');
-                        continue;
-                    }
-                    if (!Number.isInteger(liveBonus.increment) || liveBonus.increment<0 ||
-                        liveBonus.increment > completedIncrements) {
-                        unknown.push(symbol+' (API active increment '+String(liveBonus.increment)+' exceeds '+completedIncrements+' owned benefit thresholds, or is invalid)');
-                        continue;
-                    }
-                    // Sell highest completed increments first; retain lower blocks.
-                    // Remaining increments preserve their ticker payout calendar.
-                    // Only repurchased increments requalify; a full liquidation
-                    // starts a new payout calendar after repurchase.
-                    for (let blocksToSell=1;blocksToSell<=completedIncrements;blocksToSell++) {
-                        const firstRemoved=completedIncrements-blocksToSell+1;
-                        let soldShares=0;
-                        for (let inc=firstRemoved;inc<=completedIncrements;inc++) {
-                            soldShares+=blockSize(cfg.required,inc);
-                        }
-                        eligible.push({symbol,shares:soldShares,days:cfg.days,
-                            payout:reward.value,increment:completedIncrements,
-                            soldIncrements:blocksToSell,liveBonus,
-                            value:soldShares*price,
-                            proceeds:soldShares*price*(1-STOCK_SALE_FEE_RATE),
-                            timingBound:'retained increments preserve payout schedule; sold increments requalify'});
-                    }
-                }
+                const { eligible, unknown } = buildTciFundingCandidates({
+                    owned,
+                    byAcronym,
+                    v2BonusBySymbol
+                });
                 if (simulateSyntheticTci) {
-                    const fixtureTCI=syntheticFixture.stocks.find(x=>x.id===2);
-                    const actualTCI=Number(normalizeOwnedShares(portfolioResult?.data?.stocks||{},idToAcronym).TCI||0);
-                    const bank=churnMarketInputs;
-                    const cash=num(document.getElementById('wes-stock-cash')?.value||0);
-                    const maturityDays=Math.max(0,Math.ceil((bank.maturity*1000-Date.now())/86400000));
-                    const annualBonus=bank.bonus*365/bank.duration;
-                    const review=evaluateTciIntegratedPortfolio({
-                        owned,liquidCash:cash,byAcronym,
-                        strategicSaleLimits:getStrategicSaleLimits(),
-                        strategicTarget:getStrategicTarget(),
-                        annualBonus,bankDaysLeft:maturityDays
+                    const fixtureTCI = syntheticFixture.stocks.find(x => x.id === 2);
+                    const actualTCI = Number(normalizeOwnedShares(portfolioResult?.data?.stocks || {}, idToAcronym).TCI || 0);
+                    const bank = churnMarketInputs;
+                    const cash = num(document.getElementById('wes-stock-cash')?.value || 0);
+                    const maturityDays = Math.max(0, Math.ceil((bank.maturity * 1000 - Date.now()) / 86400000));
+                    const annualBonus = bank.bonus * 365 / bank.duration;
+                    const review = evaluateTciIntegratedPortfolio({
+                        owned, liquidCash: cash, byAcronym,
+                        strategicSaleLimits: getStrategicSaleLimits(),
+                        strategicTarget: getStrategicTarget(),
+                        annualBonus, bankDaysLeft: maturityDays
                     });
-                    const curReal=normalizeOwnedShares(portfolioResult?.data?.stocks||{},idToAcronym);
-                    const changed=[...new Set([...Object.keys(owned),...Object.keys(curReal)])].filter(s=>Number(owned[s]||0)!==Number(curReal[s]||0));
+                    const curReal = normalizeOwnedShares(portfolioResult?.data?.stocks || {}, idToAcronym);
+                    const changed = [...new Set([...Object.keys(owned), ...Object.keys(curReal)])].filter(s => Number(owned[s] || 0) !== Number(curReal[s] || 0));
                     // An injected holding is a test input, never a funded investment.
                     // Compare total marked-to-market share-value changes across ALL symbols,
                     // not just TCI, so fixture drift cannot be confused with a free gain.
-                    const fixtureDeltaRows=changed.map(symbol=>{
-                        const actual=Number(curReal[symbol]||0);
-                        const hypothetical=Number(owned[symbol]||0);
-                        const price=Number(byAcronym[symbol]?.price);
-                        return {symbol,actual,hypothetical,delta:hypothetical-actual,
-                            price, marketDelta:Number.isFinite(price)&&price>0?(hypothetical-actual)*price:null};
+                    const fixtureDeltaRows = changed.map(symbol => {
+                        const actual = Number(curReal[symbol] || 0);
+                        const hypothetical = Number(owned[symbol] || 0);
+                        const price = Number(byAcronym[symbol]?.price);
+                        return {
+                            symbol, actual, hypothetical, delta: hypothetical - actual,
+                            price, marketDelta: Number.isFinite(price) && price > 0 ? (hypothetical - actual) * price : null
+                        };
                     });
-                    const hasUnknownFixtureValue=fixtureDeltaRows.some(r=>r.marketDelta===null);
-                    const fixtureCapitalDelta=hasUnknownFixtureValue?null:fixtureDeltaRows.reduce((sum,r)=>sum+r.marketDelta,0);
-                    const rows=(items,dir)=>items?.length?items.map(x=>`<div>${churnEsc(x.acronym)}: ${Number(x.shares).toLocaleString('en-US')} shares (${formatBankMoney(dir==='sell'?x.netValue:x.cost)})</div>`).join(''):'<div>None</div>';
-                    const fixtureDeltaHtml=fixtureDeltaRows.length?fixtureDeltaRows.map(r=>
-                        `<div>${churnEsc(r.symbol)}: LIVE ${r.actual.toLocaleString('en-US')} → TEST ${r.hypothetical.toLocaleString('en-US')} shares; Δ ${r.delta>=0?'+':''}${r.delta.toLocaleString('en-US')} (${r.marketDelta===null?'price unavailable':formatBankMoney(r.marketDelta)})</div>`).join(''):'<div>No share differences.</div>';
-                    const liveReview=selectedTestSource==='compare'?evaluateTciIntegratedPortfolio({
-                        owned:curReal,liquidCash:cash,byAcronym,
-                        strategicSaleLimits:getStrategicSaleLimits(),strategicTarget:getStrategicTarget(),
-                        annualBonus,bankDaysLeft:maturityDays
-                    }):null;
-                    const improvementText=(r)=>Number.isFinite(r?.improvement)?formatBankMoney(r.improvement):'Not available ('+churnEsc(r?.status||'missing evidence')+')';
-                    const compareHtml=selectedTestSource==='compare'?`<div style="margin-top:8px;border-top:1px solid #666;padding-top:6px;"><b>LIVE vs SIMULATED — same market snapshot</b></div>
+                    const hasUnknownFixtureValue = fixtureDeltaRows.some(r => r.marketDelta === null);
+                    const fixtureCapitalDelta = hasUnknownFixtureValue ? null : fixtureDeltaRows.reduce((sum, r) => sum + r.marketDelta, 0);
+                    const rows = (items, dir) => items?.length ? items.map(x => `<div>${churnEsc(x.acronym)}: ${Number(x.shares).toLocaleString('en-US')} shares (${formatBankMoney(dir === 'sell' ? x.netValue : x.cost)})</div>`).join('') : '<div>None</div>';
+                    const fixtureDeltaHtml = fixtureDeltaRows.length ? fixtureDeltaRows.map(r =>
+                        `<div>${churnEsc(r.symbol)}: LIVE ${r.actual.toLocaleString('en-US')} → TEST ${r.hypothetical.toLocaleString('en-US')} shares; Δ ${r.delta >= 0 ? '+' : ''}${r.delta.toLocaleString('en-US')} (${r.marketDelta === null ? 'price unavailable' : formatBankMoney(r.marketDelta)})</div>`).join('') : '<div>No share differences.</div>';
+                    const liveReview = selectedTestSource === 'compare' ? evaluateTciIntegratedPortfolio({
+                        owned: curReal, liquidCash: cash, byAcronym,
+                        strategicSaleLimits: getStrategicSaleLimits(), strategicTarget: getStrategicTarget(),
+                        annualBonus, bankDaysLeft: maturityDays
+                    }) : null;
+                    const improvementText = (r) => Number.isFinite(r?.improvement) ? formatBankMoney(r.improvement) : 'Not available (' + churnEsc(r?.status || 'missing evidence') + ')';
+                    const compareHtml = selectedTestSource === 'compare' ? `<div style="margin-top:8px;border-top:1px solid #666;padding-top:6px;"><b>LIVE vs SIMULATED — same market snapshot</b></div>
                         <div>LIVE evaluation: ${churnEsc(liveReview.status)}; hypothetical SELL−KEEP annual income: ${improvementText(liveReview)}.</div>
                         <div>SIMULATED evaluation: ${churnEsc(review.status)}; hypothetical SELL−KEEP annual income: ${improvementText(review)}.</div>
                         <details><summary>What changed in the inputs?</summary>${fixtureDeltaHtml}</details>
-                        <div style="color:#ffd68a;">Marked-to-market share-capital difference introduced by fixture: ${fixtureCapitalDelta===null?'UNKNOWN (missing live prices)':formatBankMoney(fixtureCapitalDelta)}. The fixture is not funded, so neither outcome measures actual CHURN profit. An annualized income difference is not a cash gain.</div>
-                        <div>These runs share today's price snapshot, bank assumptions, and optimizer. Only the holdings input changes. Source LIVE is restored by selecting LIVE or reloading.</div>`:'';
-                    churnResult.innerHTML=`<div style="font-weight:700;color:#f5d58a;">TEST ONLY — SIMULATED API HOLDINGS (NOT LIVE)</div>
+                        <div style="color:#ffd68a;">Marked-to-market share-capital difference introduced by fixture: ${fixtureCapitalDelta === null ? 'UNKNOWN (missing live prices)' : formatBankMoney(fixtureCapitalDelta)}. The fixture is not funded, so neither outcome measures actual CHURN profit. An annualized income difference is not a cash gain.</div>
+                        <div>These runs share today's price snapshot, bank assumptions, and optimizer. Only the holdings input changes. Source LIVE is restored by selecting LIVE or reloading.</div>`: '';
+                    churnResult.innerHTML = `<div style="font-weight:700;color:#f5d58a;">TEST ONLY — SIMULATED API HOLDINGS (NOT LIVE)</div>
                         <div>Live-derived hypothetical holdings: ${syntheticFixture.stocks.length} tickers, including <b>TCI id 2: ${Number(fixtureTCI.shares).toLocaleString('en-US')} shares</b>; bonus.available=${String(fixtureTCI.bonus.available)}, increment=${fixtureTCI.bonus.increment}, progress=${fixtureTCI.bonus.progress}/${fixtureTCI.bonus.frequency}.</div>
-                        <div>Differences from current real holdings: ${churnEsc(changed.join(', ')||'None')} (actual TCI ${actualTCI.toLocaleString('en-US')} shares).</div>
+                        <div>Differences from current real holdings: ${churnEsc(changed.join(', ') || 'None')} (actual TCI ${actualTCI.toLocaleString('en-US')} shares).</div>
                         ${compareHtml}
                         <div>TCI benefit state is intentionally synthetic and does NOT establish Torn's genuine TCI API semantics.</div>
                         <div><b>KEEP vs SELL (annualized, hypothetical): ${churnEsc(review.status)}</b></div>
-                        ${Number.isFinite(review.improvement)?`<div>KEEP modeled annual income: ${formatBankMoney(review.keepIncome)}; SELL modeled annual income: ${formatBankMoney(review.sellIncome)}; difference: ${formatBankMoney(review.improvement)}.</div>`:`<div>${churnEsc(review.reason||'Bank-window or missing-evidence guard active; no SELL authorization.')}</div>`}
-                        ${review.transactions?`<details><summary>Why? — optimized synthetic transactions</summary><b>SELL</b>${rows(review.transactions.sells,'sell')}<b>BUY</b>${rows(review.transactions.buys,'buy')}</details>`:''}
+                        ${Number.isFinite(review.improvement) ? `<div>KEEP modeled annual income: ${formatBankMoney(review.keepIncome)}; SELL modeled annual income: ${formatBankMoney(review.sellIncome)}; difference: ${formatBankMoney(review.improvement)}.</div>` : `<div>${churnEsc(review.reason || 'Bank-window or missing-evidence guard active; no SELL authorization.')}</div>`}
+                        ${review.transactions ? `<details><summary>Why? — optimized synthetic transactions</summary><b>SELL</b>${rows(review.transactions.sells, 'sell')}<b>BUY</b>${rows(review.transactions.buys, 'buy')}</details>` : ''}
                         <div style="color:#ffd68a;">This scenario includes an unfunded synthetic TCI block. Financial gain is NOT a valid round-trip profit. For a capital-conserving analysis choose ROUND TRIP.</div>
                         <div>Read-only. No saved settings, actual portfolio, bank investment, or LIVE recommendation was changed.</div>`;
                     return;
@@ -3863,107 +4261,109 @@ ${createBrainHeader()}
                 if (simulateOwnedTci) {
                     // Real-capital round trip, respecting actual owned TCI shares.
                     // All phases use one immutable price snapshot and real starting holdings.
-                    const bank=churnMarketInputs;
-                    const cash=num(document.getElementById('wes-stock-cash')?.value || 0);
-                    const tciPrice=Number(byAcronym.TCI?.price);
-                    const requiredTCI=STOCKS.TCI.required;
-                    const existingTCI=Number(owned.TCI||0);
-                    const tciSaleValue=requiredTCI*tciPrice;
-                    const tciSharesNeeded=Math.max(0,requiredTCI-existingTCI);
-                    const tciCost=tciSharesNeeded*tciPrice;
-                    const duration=Number(bank.duration);
-                    const bonus=Number(bank.bonus);
-                    const strategicTarget=getStrategicTarget();
-                    const testDays=8;
-                    const moneyOf=(holdings)=>Object.entries(holdings).reduce((sum,[symbol,shares])=>{
-                        const price=Number(byAcronym[symbol]?.price);
-                        return sum+(Number.isFinite(price)&&price>0?Number(shares)*price:0);
-                    },0);
-                    const explain=(message)=>{churnResult.innerHTML=`<b>TEST ONLY — CHURN ROUND TRIP</b><div>${churnEsc(message)}</div><div>No holdings, bank information, settings or live recommendations changed.</div>`;};
-                    if (strategicTarget==='TCI') {explain('TCI is your explicitly selected Strategic Target. No simulated sale.');return;}
-                    if (!(existingTCI>=0 && Number.isInteger(existingTCI) && tciSaleValue>0 && bonus>0 && duration>0 && Number.isFinite(cash)&&cash>=0)) {
-                        explain('Missing valid bank bonus, duration, current TCI price or liquid cash.');return;
+                    const bank = churnMarketInputs;
+                    const cash = num(document.getElementById('wes-stock-cash')?.value || 0);
+                    const tciPrice = Number(byAcronym.TCI?.price);
+                    const requiredTCI = STOCKS.TCI.required;
+                    const existingTCI = Number(owned.TCI || 0);
+                    const tciSaleValue = requiredTCI * tciPrice;
+                    const tciSharesNeeded = Math.max(0, requiredTCI - existingTCI);
+                    const tciCost = tciSharesNeeded * tciPrice;
+                    const duration = Number(bank.duration);
+                    const bonus = Number(bank.bonus);
+                    const strategicTarget = getStrategicTarget();
+                    const testDays = 8;
+                    const moneyOf = (holdings) => Object.entries(holdings).reduce((sum, [symbol, shares]) => {
+                        const price = Number(byAcronym[symbol]?.price);
+                        return sum + (Number.isFinite(price) && price > 0 ? Number(shares) * price : 0);
+                    }, 0);
+                    const explain = (message) => { churnResult.innerHTML = `<b>TEST ONLY — CHURN ROUND TRIP</b><div>${churnEsc(message)}</div><div>No holdings, bank information, settings or live recommendations changed.</div>`; };
+
+                    if (!(existingTCI >= 0 && Number.isInteger(existingTCI) && tciSaleValue > 0 && bonus > 0 && duration > 0 && Number.isFinite(cash) && cash >= 0)) {
+                        explain('Missing valid bank bonus, duration, current TCI price or liquid cash.'); return;
                     }
                     // Non-certified positions remain in the starting holdings and are
                     // NEVER offered as funding for CHURN IN. One such position must
                     // not block a valid plan financed entirely by certified holdings.
                     const pendingNote = [...new Set(planPendingSymbols())];
-                    function planPendingSymbols() { return eligible.filter(e=>e.increment>e.liveBonus.increment).map(e=>e.symbol+' ('+e.increment+' owned / '+e.liveBonus.increment+' active)'); }
+                    function planPendingSymbols() { return eligible.filter(e => e.increment > e.liveBonus.increment).map(e => e.symbol + ' (' + e.increment + ' owned / ' + e.liveBonus.increment + ' active)'); }
                     const exclusionNote = unknown.length
-                        ? 'Unable to validate for CHURN funding (left untouched): '+unknown.join('; ')+'. '
+                        ? 'Unable to validate for CHURN funding (left untouched): ' + unknown.join('; ') + '. '
                         : '';
-                    if (eligible.length>18 && new Set(eligible.map(c=>c.symbol)).size>18) {explain(exclusionNote+'Too many independent holdings for exhaustive funding comparison.');return;}
+                    if (eligible.length > 18 && new Set(eligible.map(c => c.symbol)).size > 18) { explain(exclusionNote + 'Too many independent holdings for exhaustive funding comparison.'); return; }
                     // Incomplete real TCI holdings are credited at their actual share count.
                     // A completed block uses an OUT-only test; no fictitious IN purchase.
-                    const alreadyComplete=existingTCI>=requiredTCI;
-                    const plans=alreadyComplete ? [] : evaluateTciFunding({eligible,cash,tciCost,
-                        tciSaleValue,bonus,duration,daysToMaturity:testDays});
-                    const plan=alreadyComplete ? {
-                        picked:[], net:NaN, remainingAfterPurchase:cash,
-                        feeOnFundingSales:0,feeOnTciSale:tciSaleValue*STOCK_SALE_FEE_RATE
-                    } : plans[0];
-                    if (!plan) {explain(exclusionNote+'No feasible CHURN IN plan from certified holdings and actual cash. This test will not assign unverified payout costs to excluded holdings.');return;}
-                    const incoming={...owned};
-                    for (const holding of plan.picked) incoming[holding.symbol]=Math.max(0,(incoming[holding.symbol]||0)-holding.shares);
-                    if (!alreadyComplete) incoming.TCI=requiredTCI;
-                    const afterInCash=plan.remainingAfterPurchase;
-                    const afterOutHeld={...incoming,TCI:Math.max(0,incoming.TCI-requiredTCI)};
-                    const afterOutCash=afterInCash+tciSaleValue*(1-STOCK_SALE_FEE_RATE);
-                    const originalCapital=cash+moneyOf(owned);
-                    const afterInCapital=afterInCash+moneyOf(incoming);
-                    const afterOutCapital=afterOutCash+moneyOf(afterOutHeld);
-                    const saleFees=plan.feeOnFundingSales+plan.feeOnTciSale;
-                    const tolerance=Math.max(1,originalCapital*1e-9);
-                    const inBalanced=Math.abs((originalCapital-plan.feeOnFundingSales)-afterInCapital)<=tolerance;
-                    const outBalanced=Math.abs((originalCapital-saleFees)-afterOutCapital)<=tolerance;
-                    if (!inBalanced||!outBalanced) {explain('CAPITAL CONSERVATION FAILED. Original: '+formatBankMoney(originalCapital)+'; post-in: '+formatBankMoney(afterInCapital)+'; post-out: '+formatBankMoney(afterOutCapital)+'. No result authorized.');return;}
-                    const optimized=buildStableIdealPortfolio(afterOutCash,afterOutHeld,byAcronym,getStrategicSaleLimits(),strategicTarget);
-                    const finalOwned=optimized?.idealPortfolio?.holdings;
-                    const finalCash=Number(optimized?.idealPortfolio?.cashRemaining);
-                    const ledger=buildNetTransactions(afterOutHeld,finalOwned||{},byAcronym);
-                    const soldNet=ledger.sells.reduce((sum,x)=>sum+Number(x.netValue||0),0);
-                    const boughtCost=ledger.buys.reduce((sum,x)=>sum+Number(x.cost||0),0);
-                    const projectedCash=afterOutCash+soldNet-boughtCost;
-                    const extraFees=ledger.sells.reduce((sum,x)=>sum+Number(x.fee||0),0);
-                    const totalFees=saleFees+extraFees;
-                    const finalCapital=finalCash+moneyOf(finalOwned||{});
-                    const allBalanced=Number.isFinite(finalCash)&&finalCash>=-0.01&&
-                        Math.abs(projectedCash-finalCash)<=Math.max(1,originalCapital*0.000001)&&
-                        Math.abs(finalCapital-(originalCapital-totalFees))<=Math.max(1,originalCapital*0.000001);
-                    const baseIncome=calculatePortfolioAnnualIncome(owned,byAcronym);
-                    const finalIncome=calculatePortfolioAnnualIncome(finalOwned,byAcronym);
-                    if (!allBalanced||!Number.isFinite(baseIncome.annualIncome)||!Number.isFinite(finalIncome.annualIncome)) {
-                        explain('OUT ledger or annual-income evidence did not reconcile. No advantage shown. '+[...baseIncome.unavailable,...finalIncome.unavailable].join(', '));return;
-                    }
-                    const incomeDelta=finalIncome.annualIncome-baseIncome.annualIncome;
-                    const churnRange=alreadyComplete ? {status:'OUT_ONLY'} : churnRoundTripRange({
-                        funding:plan.picked,finalOwned,originalOwned:owned,
-                        bankBonus:bonus,totalFees,period:duration,bankDays:testDays
+                    const alreadyComplete = existingTCI >= requiredTCI;
+                    const plans = alreadyComplete ? [] : evaluateTciFunding({
+                        eligible, cash, tciCost,
+                        tciSaleValue, bonus, duration, daysToMaturity: testDays
                     });
-                    const rangeLine=churnRange?.status==='BOUNDED'
+                    const plan = alreadyComplete ? {
+                        picked: [], net: NaN, remainingAfterPurchase: cash,
+                        feeOnFundingSales: 0, feeOnTciSale: tciSaleValue * STOCK_SALE_FEE_RATE
+                    } : plans[0];
+                    if (!plan) { explain(exclusionNote + 'No feasible CHURN IN plan from certified holdings and actual cash. This test will not assign unverified payout costs to excluded holdings.'); return; }
+                    const incoming = { ...owned };
+                    for (const holding of plan.picked) incoming[holding.symbol] = Math.max(0, (incoming[holding.symbol] || 0) - holding.shares);
+                    if (!alreadyComplete) incoming.TCI = requiredTCI;
+                    const afterInCash = plan.remainingAfterPurchase;
+                    const afterOutHeld = { ...incoming, TCI: Math.max(0, incoming.TCI - requiredTCI) };
+                    const afterOutCash = afterInCash + tciSaleValue * (1 - STOCK_SALE_FEE_RATE);
+                    const originalCapital = cash + moneyOf(owned);
+                    const afterInCapital = afterInCash + moneyOf(incoming);
+                    const afterOutCapital = afterOutCash + moneyOf(afterOutHeld);
+                    const saleFees = plan.feeOnFundingSales + plan.feeOnTciSale;
+                    const tolerance = Math.max(1, originalCapital * 1e-9);
+                    const inBalanced = Math.abs((originalCapital - plan.feeOnFundingSales) - afterInCapital) <= tolerance;
+                    const outBalanced = Math.abs((originalCapital - saleFees) - afterOutCapital) <= tolerance;
+                    if (!inBalanced || !outBalanced) { explain('CAPITAL CONSERVATION FAILED. Original: ' + formatBankMoney(originalCapital) + '; post-in: ' + formatBankMoney(afterInCapital) + '; post-out: ' + formatBankMoney(afterOutCapital) + '. No result authorized.'); return; }
+                    const optimized = buildStableIdealPortfolio(afterOutCash, afterOutHeld, byAcronym, getStrategicSaleLimits(), strategicTarget);
+                    const finalOwned = optimized?.idealPortfolio?.holdings;
+                    const finalCash = Number(optimized?.idealPortfolio?.cashRemaining);
+                    const ledger = buildNetTransactions(afterOutHeld, finalOwned || {}, byAcronym);
+                    const soldNet = ledger.sells.reduce((sum, x) => sum + Number(x.netValue || 0), 0);
+                    const boughtCost = ledger.buys.reduce((sum, x) => sum + Number(x.cost || 0), 0);
+                    const projectedCash = afterOutCash + soldNet - boughtCost;
+                    const extraFees = ledger.sells.reduce((sum, x) => sum + Number(x.fee || 0), 0);
+                    const totalFees = saleFees + extraFees;
+                    const finalCapital = finalCash + moneyOf(finalOwned || {});
+                    const allBalanced = Number.isFinite(finalCash) && finalCash >= -0.01 &&
+                        Math.abs(projectedCash - finalCash) <= Math.max(1, originalCapital * 0.000001) &&
+                        Math.abs(finalCapital - (originalCapital - totalFees)) <= Math.max(1, originalCapital * 0.000001);
+                    const baseIncome = calculatePortfolioAnnualIncome(owned, byAcronym);
+                    const finalIncome = calculatePortfolioAnnualIncome(finalOwned, byAcronym);
+                    if (!allBalanced || !Number.isFinite(baseIncome.annualIncome) || !Number.isFinite(finalIncome.annualIncome)) {
+                        explain('OUT ledger or annual-income evidence did not reconcile. No advantage shown. ' + [...baseIncome.unavailable, ...finalIncome.unavailable].join(', ')); return;
+                    }
+                    const incomeDelta = finalIncome.annualIncome - baseIncome.annualIncome;
+                    const churnRange = alreadyComplete ? { status: 'OUT_ONLY' } : churnRoundTripRange({
+                        funding: plan.picked, finalOwned, originalOwned: owned,
+                        bankBonus: bonus, totalFees, period: duration, bankDays: testDays
+                    });
+                    const rangeLine = churnRange?.status === 'BOUNDED'
                         ? `<div style="margin-top:7px;font-weight:700;color:#a8d6b3;">HOLD vs CHURN — modeled advantage range: ${formatBankMoney(churnRange.conservative)} to ${formatBankMoney(churnRange.optimistic)}.</div>
                            <div>Bank bonus ${formatBankMoney(bonus)} (future bank maturity); all selling fees ${formatBankMoney(totalFees)}; missed benefit range ${formatBankMoney(churnRange.minLoss)}–${formatBankMoney(churnRange.maxLoss)}.</div>
-                           <details><summary>Why? — missed payout audit</summary>${churnRange.losses.length?churnRange.losses.map(l=>`<div>${churnEsc(l.symbol)}: ${l.affected} increment(s) temporarily sold, ${l.events} displaced scheduled event(s), ${l.pending} potentially pending; loss ${formatBankMoney(l.minimum)}–${formatBankMoney(l.maximum)}.</div>`).join(''):'<div>No funding stocks sold; no missed benefits.</div>'}
+                           <details><summary>Why? — missed payout audit</summary>${churnRange.losses.length ? churnRange.losses.map(l => `<div>${churnEsc(l.symbol)}: ${l.affected} increment(s) temporarily sold, ${l.events} displaced scheduled event(s), ${l.pending} potentially pending; loss ${formatBankMoney(l.minimum)}–${formatBankMoney(l.maximum)}.</div>`).join('') : '<div>No funding stocks sold; no missed benefits.</div>'}
                            <div>Range describes only uncertainty in existing pending benefit increments, under unchanged prices, immediate post-deposit sale, and original monetary holdings restored. Ready rewards are assumed collected before sale. Price changes and bank-rule verification are NOT included.</div></details>
-                           <div>${churnRange.conservative>0?'Both bounds positive under modeled assumptions.':churnRange.optimistic<0?'Both bounds negative under modeled assumptions.': 'The modeled range reaches or crosses break-even; player judgment required.'}</div>`
-                        : `<div style="color:#ffd68a;">Full HOLD-vs-CHURN profit range NOT CERTIFIED (${churnEsc(churnRange?.status||'MISSING_EVIDENCE')}). ${churnRange?.status==='DIFFERENT_ALLOCATION'?'CHURN OUT holds a different monetary portfolio; a comparable multi-term income timeline is required.':churnRange?.status==='OUT_ONLY'?'This scenario already owns a full TCI block; no new bank bonus is credited.':'Required timing evidence is missing.'}</div>`;
-                    const formatTx=(rows,sale)=>rows.length?rows.map(r=>`<div>${churnEsc(r.acronym)}: ${Number(r.shares).toLocaleString('en-US')} shares · ${formatBankMoney(sale?r.netValue:r.cost)}</div>`).join(''):'<div>None</div>';
-                    churnResult.innerHTML=`<div style="font-weight:700;color:#f5d58a;">TEST ONLY — CHURN IN → CHURN OUT. Real capital, imaginary transactions.</div>
+                           <div>${churnRange.conservative > 0 ? 'Both bounds positive under modeled assumptions.' : churnRange.optimistic < 0 ? 'Both bounds negative under modeled assumptions.' : 'The modeled range reaches or crosses break-even; player judgment required.'}</div>`
+                        : `<div style="color:#ffd68a;">Full HOLD-vs-CHURN profit range NOT CERTIFIED (${churnEsc(churnRange?.status || 'MISSING_EVIDENCE')}). ${churnRange?.status === 'DIFFERENT_ALLOCATION' ? 'CHURN OUT holds a different monetary portfolio; a comparable multi-term income timeline is required.' : churnRange?.status === 'OUT_ONLY' ? 'This scenario already owns a full TCI block; no new bank bonus is credited.' : 'Required timing evidence is missing.'}</div>`;
+                    const formatTx = (rows, sale) => rows.length ? rows.map(r => `<div>${churnEsc(r.acronym)}: ${Number(r.shares).toLocaleString('en-US')} shares · ${formatBankMoney(sale ? r.netValue : r.cost)}</div>`).join('') : '<div>None</div>';
+                    churnResult.innerHTML = `<div style="font-weight:700;color:#f5d58a;">TEST ONLY — CHURN IN → CHURN OUT. Real capital, imaginary transactions.</div>
                         <div style="color:#ffd68a;">${churnEsc(exclusionNote)}</div>
-                        ${pendingNote.length ? `<div style="color:#ffd68a;">Pending activation observed: ${churnEsc(pendingNote.join('; '))}. Calendar-event loss is a conservative upper bound for still-qualifying increments, not a confirmed missed-payout count.</div>` : ''}<div><b>${alreadyComplete?'TCI BLOCK OWNED — CHURN OUT review only':plan.net>0?'CHURN IN — potential advantage':'CHURN IN — not profitable on modeled assumptions'}</b></div>
-                        <div>Funding sold: ${churnEsc(plan.picked.map(x=>x.symbol+' ('+(x.soldIncrements||1)+' block(s), '+x.shares.toLocaleString('en-US')+' shares)').join(' + ')||'cash only')}.</div>
+                        ${pendingNote.length ? `<div style="color:#ffd68a;">Pending activation observed: ${churnEsc(pendingNote.join('; '))}. Calendar-event loss is a conservative upper bound for still-qualifying increments, not a confirmed missed-payout count.</div>` : ''}<div><b>${alreadyComplete ? 'TCI BLOCK OWNED — CHURN OUT review only' : plan.net > 0 ? 'CHURN IN — potential advantage' : 'CHURN IN — not profitable on modeled assumptions'}</b></div>
+                        <div>Funding sold: ${churnEsc(plan.picked.map(x => x.symbol + ' (' + (x.soldIncrements || 1) + ' block(s), ' + x.shares.toLocaleString('en-US') + ' shares)').join(' + ') || 'cash only')}.</div>
                         <div style="color:#ffd68a;">Partial sales preserve retained increments' payout calendars; only repurchased increments requalify. Full liquidation starts a fresh calendar. All increments use the ticker payout-event calendar; there is no blanket three-payout charge. For already-owned pending increments, the calendar-derived loss is a conservative upper bound because the original qualification date is not exposed. Do not treat the estimated advantage as certified profit. This assumes immediate CHURN OUT and unchanged prices.</div>
-                        <div>TCI owned at start: ${existingTCI.toLocaleString('en-US')} shares; ${alreadyComplete?'no CHURN IN purchase needed':'purchase '+tciSharesNeeded.toLocaleString('en-US')+' additional shares'} (${formatBankMoney(tciCost)}). Funding sale fees: ${formatBankMoney(plan.feeOnFundingSales)}.</div>
+                        <div>TCI owned at start: ${existingTCI.toLocaleString('en-US')} shares; ${alreadyComplete ? 'no CHURN IN purchase needed' : 'purchase ' + tciSharesNeeded.toLocaleString('en-US') + ' additional shares'} (${formatBankMoney(tciCost)}). Funding sale fees: ${formatBankMoney(plan.feeOnFundingSales)}.</div>
                         <div>Cash after CHURN IN: ${formatBankMoney(afterInCash)}.</div>
                         <div><b>CHURN OUT — independent portfolio optimization</b></div>
-                        <div>TCI sale: ${requiredTCI.toLocaleString('en-US')} shares; net proceeds ${formatBankMoney(tciSaleValue*(1-STOCK_SALE_FEE_RATE))} (fee ${formatBankMoney(plan.feeOnTciSale)}). ${alreadyComplete?'Existing full block: bank bonus must be independently confirmed locked before any real sale.':''}</div>
+                        <div>TCI sale: ${requiredTCI.toLocaleString('en-US')} shares; net proceeds ${formatBankMoney(tciSaleValue * (1 - STOCK_SALE_FEE_RATE))} (fee ${formatBankMoney(plan.feeOnTciSale)}). ${alreadyComplete ? 'Existing full block: bank bonus must be independently confirmed locked before any real sale.' : ''}</div>
                         <div>Original annual stock income: ${formatBankMoney(baseIncome.annualIncome)}.</div>
                         <div>Final annual stock income: ${formatBankMoney(finalIncome.annualIncome)}.</div>
-                        <div>Change in annual stock income: ${incomeDelta>=0?'+':''}${formatBankMoney(incomeDelta)}.</div>
+                        <div>Change in annual stock income: ${incomeDelta >= 0 ? '+' : ''}${formatBankMoney(incomeDelta)}.</div>
                         <div>Bank bonus next term: ${formatBankMoney(bonus)} (received at maturity, not immediate cash).</div>
                         ${rangeLine}
-                        <div>${alreadyComplete?'OUT-only comparison: no new bank bonus is attributed to merely owning the block.':'Legacy CHURN IN screening estimate (assumes original holdings repurchased): '+formatBankMoney(plan.net)+'.'} The HOLD-versus-CHURN range above, if available, includes the realized CHURN OUT selling fees and must not be added to this screening estimate.</div>
-                        <details><summary>Why? — CHURN OUT transactions</summary><div>SELL:</div>${formatTx(ledger.sells,true)}<div>BUY:</div>${formatTx(ledger.buys,false)}
+                        <div>${alreadyComplete ? 'OUT-only comparison: no new bank bonus is attributed to merely owning the block.' : 'Legacy CHURN IN screening estimate (assumes original holdings repurchased): ' + formatBankMoney(plan.net) + '.'} The HOLD-versus-CHURN range above, if available, includes the realized CHURN OUT selling fees and must not be added to this screening estimate.</div>
+                        <details><summary>Why? — CHURN OUT transactions</summary><div>SELL:</div>${formatTx(ledger.sells, true)}<div>BUY:</div>${formatTx(ledger.buys, false)}
                         <div>Remaining cash: ${formatBankMoney(finalCash)}. Total realized selling fees across both phases: ${formatBankMoney(totalFees)}.</div>
                         <div>Capital ledger: original ${formatBankMoney(originalCapital)} → final ${formatBankMoney(finalCapital)}. Difference is fees only (${formatBankMoney(totalFees)}).</div>
                         <div>Original optimizer reused; all stock prices held fixed in this simulation.</div></details>
@@ -3975,40 +4375,40 @@ ${createBrainHeader()}
                 // are counted identically under HOLD and CHURN as already collected
                 // at day zero, *only as a modeling assumption*. Make that
                 // operational requirement unmissable before a player sells.
-                const readyForCollection=eligible.filter(c=>c.liveBonus.available).map(c=>c.symbol);
-                const collectBeforeSale=readyForCollection.length
+                const readyForCollection = eligible.filter(c => c.liveBonus.available).map(c => c.symbol);
+                const collectBeforeSale = readyForCollection.length
                     ? `<div style="margin-top:7px;color:#ffd68a;font-weight:600;">Hey, bonehead! 😁 Collect your READY payouts before considering a rebalance: ${churnEsc(readyForCollection.join(', '))}. The comparison assumes you've claimed them; Torn has not confirmed collection.</div>`
                     : '';
-                const {tciCost,bonus,duration,maturity} = churnMarketInputs;
-                if (!(tciCost>0) || !(bonus>0) || !Number.isFinite(maturity)) {
+                const { tciCost, bonus, duration, maturity } = churnMarketInputs;
+                if (!(tciCost > 0) || !(bonus > 0) || !Number.isFinite(maturity)) {
                     churnResult.textContent = 'Incomplete bank term evidence. No funding plan calculated.';
                     return;
                 }
-                const actualDaysToMaturity=Math.max(0,Math.ceil((maturity*1000-Date.now())/86400000));
-                const daysToMaturity=simulateEightDays ? 8 : actualDaysToMaturity;
-                const simulationBanner=simulateEightDays
+                const actualDaysToMaturity = Math.max(0, Math.ceil((maturity * 1000 - Date.now()) / 86400000));
+                const daysToMaturity = simulateEightDays ? 8 : actualDaysToMaturity;
+                const simulationBanner = simulateEightDays
                     ? `<div style="font-weight:700;color:#f5d58a;margin:6px 0;">TEST ONLY — simulated bank maturity in 8 days (actual: ${actualDaysToMaturity} days). No trades or saved data changed.</div>`
                     : '';
                 // Explicit policy: no TCI acquisition churn outside the 8-day window.
                 // Inside 7 days, a NEW purchase cannot safely activate by maturity.
                 const ownsTci = (owned.TCI || 0) >= STOCKS.TCI.required;
-                const windowDecision = tciWindowDecision(daysToMaturity,ownsTci);
+                const windowDecision = tciWindowDecision(daysToMaturity, ownsTci);
                 if (windowDecision === 'OWNED_REVIEW') {
-                    const heldValue=(owned.TCI||0)*Number(byAcronym.TCI?.price||0);
-                    const netProceeds=heldValue*(1-STOCK_SALE_FEE_RATE);
-                    const currentBonusLocked=localStorage.getItem(TCI_BANK_ACTIVE_STORAGE)==='yes';
-                    const currentBonusText=currentBonusLocked
+                    const heldValue = (owned.TCI || 0) * Number(byAcronym.TCI?.price || 0);
+                    const netProceeds = heldValue * (1 - STOCK_SALE_FEE_RATE);
+                    const currentBonusLocked = localStorage.getItem(TCI_BANK_ACTIVE_STORAGE) === 'yes';
+                    const currentBonusText = currentBonusLocked
                         ? "Your saved answer says TCI was active at this term's start; its bonus is already reflected in projected bank profit."
                         : "Your saved answer says TCI was NOT active at this term's start; do not attribute current-term profit to this stock.";
-                    churnResult.innerHTML=`
+                    churnResult.innerHTML = `
                       ${simulationBanner}${collectBeforeSale}
                       <div><b>TCI owned — SELL evaluation (read only)</b></div>
-                      <div>Shares held: ${(owned.TCI||0).toLocaleString('en-US')} · gross value: ${formatBankMoney(heldValue)}</div>
+                      <div>Shares held: ${(owned.TCI || 0).toLocaleString('en-US')} · gross value: ${formatBankMoney(heldValue)}</div>
                       <div>Estimated sale proceeds after 0.1% fee: ${formatBankMoney(netProceeds)}</div>
                       <details style="margin-top:7px;"><summary><b>Why?</b></summary>
-                        <div style="padding:6px 0;">${churnEsc(currentBonusText)} Estimated bonus for one comparable future term: ${formatBankMoney(bonus)}. Annualized gross benefit against block value: ${(bonus*365/duration/heldValue*100).toFixed(2)}%. Selling frees capital, but The Brain has NOT confirmed a superior purchase, repurchase timing, or a safe bank reactivation date. A sale can lose the next term’s 10% bank bonus. This is a review candidate, not a SELL instruction.</div>
+                        <div style="padding:6px 0;">${churnEsc(currentBonusText)} Estimated bonus for one comparable future term: ${formatBankMoney(bonus)}. Annualized gross benefit against block value: ${(bonus * 365 / duration / heldValue * 100).toFixed(2)}%. Selling frees capital, but The Brain has NOT confirmed a superior purchase, repurchase timing, or a safe bank reactivation date. A sale can lose the next term’s 10% bank bonus. This is a review candidate, not a SELL instruction.</div>
                       </details>
-                      <div style="margin-top:6px;">Next maturity: ${daysToMaturity} day(s). ${daysToMaturity<=8?'Within the 8-day review window.':'Outside the 8-day churn window.'} Existing Strategic Holdings settings are unchanged.</div>`;
+                      <div style="margin-top:6px;">Next maturity: ${daysToMaturity} day(s). ${daysToMaturity <= 8 ? 'Within the 8-day review window.' : 'Outside the 8-day churn window.'} Existing Strategic Holdings settings are unchanged.</div>`;
                     return;
                 }
                 if (windowDecision === 'WAIT') {
@@ -4017,15 +4417,15 @@ ${createBrainHeader()}
                     // Display only monetary-benefit holdings. Strategic gameplay
                     // benefits remain in the API evidence and fully protected by
                     // existing controls; this filter affects presentation only.
-                    const visibleCountdowns=[...v2BonusBySymbol.entries()]
+                    const visibleCountdowns = [...v2BonusBySymbol.entries()]
                         .filter(([symbol]) => isOptimizationEligible(symbol));
-                    const countdownRows=visibleCountdowns
-                        .sort(([symbolA,a],[symbolB,b]) =>
-                            Number(b.available)-Number(a.available) || a.daysLeft-b.daysLeft || symbolA.localeCompare(symbolB))
-                        .map(([symbol,b])=>{
-                            const nextLabel=b.available?'READY':`${b.daysLeft}d`;
-                            const nextColor=b.available?'#88d4a0':'#f0f0f0';
-                            const percentage=Math.max(0,Math.min(100,b.progress/b.frequency*100));
+                    const countdownRows = visibleCountdowns
+                        .sort(([symbolA, a], [symbolB, b]) =>
+                            Number(b.available) - Number(a.available) || a.daysLeft - b.daysLeft || symbolA.localeCompare(symbolB))
+                        .map(([symbol, b]) => {
+                            const nextLabel = b.available ? 'READY' : `${b.daysLeft}d`;
+                            const nextColor = b.available ? '#88d4a0' : '#f0f0f0';
+                            const percentage = Math.max(0, Math.min(100, b.progress / b.frequency * 100));
                             return `<tr style="color:#e7e7e7;">
                                 <td style="padding:5px 8px 5px 0;color:#e7e7e7;font-weight:600;white-space:nowrap;">${churnEsc(symbol)}</td>
                                 <td style="padding:5px 8px;color:#e7e7e7;min-width:130px;">
@@ -4034,7 +4434,7 @@ ${createBrainHeader()}
                                         <div style="height:100%;width:${percentage}%;background:#8db49b;"></div>
                                     </div>
                                 </td>
-                                <td style="padding:5px 0 5px 8px;color:${nextColor};text-align:right;white-space:nowrap;font-weight:${b.available?'700':'400'};">${nextLabel}</td>
+                                <td style="padding:5px 0 5px 8px;color:${nextColor};text-align:right;white-space:nowrap;font-weight:${b.available ? '700' : '400'};">${nextLabel}</td>
                             </tr>`;
                         }).join('');
                     // Read-only regression sample: two eligible monetary blocks,
@@ -4042,15 +4442,15 @@ ${createBrainHeader()}
                     // eight-day absence. It runs even when TCI acquisition is WAIT.
                     // READY rewards are modeled as collected before day zero;
                     // ambiguous increments and unknown values stay excluded.
-                    const eventSamples = [7,31].map(period => {
+                    const eventSamples = [7, 31].map(period => {
                         const candidates = eligible.filter(c => c.days === period);
-                        candidates.sort((a,b) => a.liveBonus.daysLeft-b.liveBonus.daysLeft || a.symbol.localeCompare(b.symbol));
+                        candidates.sort((a, b) => a.liveBonus.daysLeft - b.liveBonus.daysLeft || a.symbol.localeCompare(b.symbol));
                         return candidates[0] || null;
                     }).filter(Boolean);
-                    const sampleRows = eventSamples.flatMap(c => [90,180,365].map(h => {
-                        const ev = churnEventDifference(c,h,8);
+                    const sampleRows = eventSamples.flatMap(c => [90, 180, 365].map(h => {
+                        const ev = churnEventDifference(c, h, 8);
                         if (!ev) return '';
-                        const delta = ev.holdEvents-ev.churnEvents;
+                        const delta = ev.holdEvents - ev.churnEvents;
                         return `<tr style="color:#e7e7e7;">
                           <td style="padding:4px 8px 4px 0;color:#e7e7e7;">${churnEsc(c.symbol)} (${c.days}d)</td>
                           <td style="padding:4px 8px;color:#e7e7e7;">${h}d</td>
@@ -4062,26 +4462,26 @@ ${createBrainHeader()}
                     // live reward valuations used by the ordinary portfolio optimizer.
                     // Event differences are horizon-boundary cashflow timing deltas,
                     // not proof that rewards are permanently forfeited.
-                    const valuationHorizons=[90,180,365];
-                    const payoutValuationRows=eligible
-                        .slice().sort((a,b)=>a.liveBonus.daysLeft-b.liveBonus.daysLeft || a.symbol.localeCompare(b.symbol))
-                        .map(c=>{
-                            const diffs=valuationHorizons.map(h=>churnEventDifference(c,h,8));
-                            if(diffs.some(d=>!d || !Number.isFinite(d.difference))) return '';
-                            const valueLabel=formatBankMoney(c.payout);
-                            const cells=diffs.map(ev=>{
-                                const delta=ev.deferredEvents;
-                                const money=ev.difference;
-                                return `<td style="text-align:right;padding:4px 6px;color:#e7e7e7;white-space:nowrap;">${delta>0?'+':''}${delta} · ${formatBankMoney(money)}</td>`;
+                    const valuationHorizons = [90, 180, 365];
+                    const payoutValuationRows = eligible
+                        .slice().sort((a, b) => a.liveBonus.daysLeft - b.liveBonus.daysLeft || a.symbol.localeCompare(b.symbol))
+                        .map(c => {
+                            const diffs = valuationHorizons.map(h => churnEventDifference(c, h, 8));
+                            if (diffs.some(d => !d || !Number.isFinite(d.difference))) return '';
+                            const valueLabel = formatBankMoney(c.payout);
+                            const cells = diffs.map(ev => {
+                                const delta = ev.deferredEvents;
+                                const money = ev.difference;
+                                return `<td style="text-align:right;padding:4px 6px;color:#e7e7e7;white-space:nowrap;">${delta > 0 ? '+' : ''}${delta} · ${formatBankMoney(money)}</td>`;
                             }).join('');
                             return `<tr><td style="padding:4px 6px 4px 0;color:#e7e7e7;font-weight:600;">${churnEsc(c.symbol)}</td><td style="padding:4px 6px;color:#c7c7c7;white-space:nowrap;">${c.days}d</td><td style="text-align:right;padding:4px 6px;color:#e7e7e7;white-space:nowrap;">${valueLabel}</td>${cells}</tr>`;
                         }).filter(Boolean).join('');
-                    const payoutValuationDiagnostic=`<details style="margin-top:7px;color:#e7e7e7;">
+                    const payoutValuationDiagnostic = `<details style="margin-top:7px;color:#e7e7e7;">
                       <summary style="cursor:pointer;color:#e7e7e7;">Monetary payout valuation (${eligible.length} eligible; read only)</summary>
                       <div style="color:#c7c7c7;">Hypothetical sale today, repurchase after 8 days. Per-reward values use The Brain's current live item/points values or fixed cash payouts.</div>
-                      ${payoutValuationRows?`<div style="overflow-x:auto;margin-top:5px;"><table style="width:100%;border-collapse:collapse;font-size:12px;color:#e7e7e7;background:transparent;">
+                      ${payoutValuationRows ? `<div style="overflow-x:auto;margin-top:5px;"><table style="width:100%;border-collapse:collapse;font-size:12px;color:#e7e7e7;background:transparent;">
                         <thead><tr style="border-bottom:1px solid #555;"><th style="color:#e7e7e7;text-align:left;">Stock</th><th style="color:#e7e7e7;">Cycle</th><th style="color:#e7e7e7;text-align:right;">Per reward</th><th style="color:#e7e7e7;text-align:right;">90d</th><th style="color:#e7e7e7;text-align:right;">180d</th><th style="color:#e7e7e7;text-align:right;">365d</th></tr></thead>
-                        <tbody>${payoutValuationRows}</tbody></table></div>`:'<div>No holdings with a verified countdown and usable reward value. Run Analyze Portfolio to refresh live valuations.</div>'}
+                        <tbody>${payoutValuationRows}</tbody></table></div>` : '<div>No holdings with a verified countdown and usable reward value. Run Analyze Portfolio to refresh live valuations.</div>'}
                       <div style="color:#bcbcbc;margin-top:6px;">Each horizon cell shows the payout-count difference and its value within that horizon. These can be delayed rather than permanently lost payouts. READY rewards count as collected before sale in both scenarios; collect them in Torn first. Payout loss is counted only on sold increments. Inconsistent or missing payout evidence remains unpriced; no recommendation changes.</div>
                     </details>`;
                     const sampleExplanation = eventSamples.map(c =>
@@ -4092,19 +4492,19 @@ ${createBrainHeader()}
                     // independent of the current account and never alter recommendations.
                     // Day zero is the instant AFTER an available reward is collected.
                     const boundaryTests = [
-                        ['Before first payout', churnPayments(7,7,6) === 0],
-                        ['First payout included', churnPayments(7,7,7) === 1],
-                        ['Horizon endpoint included', churnPayments(1,7,365) === 53],
-                        ['No day-zero double count after READY collection', churnPayments(7,7,0) === 0],
-                        ['READY collected, new cycle begins at day 7', churnPayments(7,7,7) === 1],
-                        ['Repurchase restarts full cycle', churnPayments(8+7,7,14) === 0 && churnPayments(8+7,7,15) === 1],
-                        ['31-day horizon endpoint included', churnPayments(15,31,77) === 3]
+                        ['Before first payout', churnPayments(7, 7, 6) === 0],
+                        ['First payout included', churnPayments(7, 7, 7) === 1],
+                        ['Horizon endpoint included', churnPayments(1, 7, 365) === 53],
+                        ['No day-zero double count after READY collection', churnPayments(7, 7, 0) === 0],
+                        ['READY collected, new cycle begins at day 7', churnPayments(7, 7, 7) === 1],
+                        ['Repurchase restarts full cycle', churnPayments(8 + 7, 7, 14) === 0 && churnPayments(8 + 7, 7, 15) === 1],
+                        ['31-day horizon endpoint included', churnPayments(15, 31, 77) === 3]
                     ];
-                    const failedBoundaryTests = boundaryTests.filter(([,passed])=>!passed);
+                    const failedBoundaryTests = boundaryTests.filter(([, passed]) => !passed);
                     const boundaryDiagnostic = `<details style="margin-top:7px;color:#e7e7e7;">
-                      <summary style="cursor:pointer;color:#e7e7e7;">Timing boundary checks — ${failedBoundaryTests.length?'REVIEW NEEDED':'PASS'} (${boundaryTests.length})</summary>
+                      <summary style="cursor:pointer;color:#e7e7e7;">Timing boundary checks — ${failedBoundaryTests.length ? 'REVIEW NEEDED' : 'PASS'} (${boundaryTests.length})</summary>
                       <div style="color:#c7c7c7;">READY reward: collect before selling; counting begins just after collection, so no day-zero payout is counted twice. A repurchased stock starts a full new cycle. Payouts on the horizon's final day are counted.</div>
-                      ${boundaryTests.map(([name,passed])=>`<div style="color:${passed?'#a8d6b3':'#ffaaa6'};">${passed?'✓':'✗'} ${churnEsc(name)}</div>`).join('')}
+                      ${boundaryTests.map(([name, passed]) => `<div style="color:${passed ? '#a8d6b3' : '#ffaaa6'};">${passed ? '✓' : '✗'} ${churnEsc(name)}</div>`).join('')}
                     </details>`;
                     const eventDiagnostic = `<details style="margin-top:7px;color:#e7e7e7;">
                       <summary style="cursor:pointer;color:#e7e7e7;">Payout-event test (read only)</summary>
@@ -4116,13 +4516,13 @@ ${createBrainHeader()}
                     </details>`;
                     // The detailed API payout tables and deterministic diagnostic calculations
                     // remain internal. In the normal UI, show the decision and its reason.
-                    churnResult.innerHTML=`${simulationBanner}${collectBeforeSale}<b>WAIT — TCI acquisition window not open.</b>
+                    churnResult.innerHTML = `${simulationBanner}${collectBeforeSale}<b>WAIT — TCI acquisition window not open.</b>
                         <div>${daysToMaturity} day(s) until bank maturity. Recheck at 8 days.</div>
                         <details><summary>Why?</summary><div>Buying early unnecessarily ties up capital and may interrupt 7/31-day benefits. Existing portfolio recommendations continue normally.</div></details>`;
                     return;
                 }
                 if (windowDecision === 'TOO_LATE') {
-                    churnResult.innerHTML=`${simulationBanner}${collectBeforeSale}<b>WINDOW TOO SHORT — no new TCI purchase proposal.</b><div>${daysToMaturity} day(s) until maturity, below the seven-day activation minimum. Do not assume an unactivated block can earn the next bank bonus.</div>`;
+                    churnResult.innerHTML = `${simulationBanner}${collectBeforeSale}<b>WINDOW TOO SHORT — no new TCI purchase proposal.</b><div>${daysToMaturity} day(s) until maturity, below the seven-day activation minimum. Do not assume an unactivated block can earn the next bank bonus.</div>`;
                     return;
                 }
                 // Buy only within the eight-day review window, and only when
@@ -4130,9 +4530,9 @@ ${createBrainHeader()}
                 // The cash input is the user's existing Brain capital input;
                 // this simulation does not infer cash from net worth.
                 const cash = num(document.getElementById('wes-stock-cash')?.value || 0);
-                const target=Math.max(0,tciCost-cash);
-                if (new Set(eligible.map(c=>c.symbol)).size>18) {
-                    churnResult.textContent='More than 18 eligible holdings. Exhaustive funding evaluation unavailable; no churn advice.';
+                const target = Math.max(0, tciCost - cash);
+                if (new Set(eligible.map(c => c.symbol)).size > 18) {
+                    churnResult.textContent = 'More than 18 eligible holdings. Exhaustive funding evaluation unavailable; no churn advice.';
                     return;
                 }
                 // Single acquisition decision only. The bonus is a future bank
@@ -4140,15 +4540,15 @@ ${createBrainHeader()}
                 // available for purchasing or repurchasing shares in this model.
                 // Treat one bank term and today's prices as an evaluation snapshot.
                 const bonusPayableDay = daysToMaturity + duration;
-                const results=evaluateTciFunding({eligible,cash,tciCost,bonus,duration,daysToMaturity});
-                const best=results[0] || null;
-                const fundingOutcome=tciFundingOutcome(results);
-                const detail=best ? (() => {
-                    const funding=best.picked.length
-                        ? best.picked.map(c=>churnEsc(c.symbol)).join(' + ')
+                const results = evaluateTciFunding({ eligible, cash, tciCost, bonus, duration, daysToMaturity });
+                const best = results[0] || null;
+                const fundingOutcome = tciFundingOutcome(results);
+                const detail = best ? (() => {
+                    const funding = best.picked.length
+                        ? best.picked.map(c => churnEsc(c.symbol)).join(' + ')
                         : 'available cash';
-                    const favorable=fundingOutcome==='POTENTIAL_ADVANTAGE';
-                    const headline=favorable
+                    const favorable = fundingOutcome === 'POTENTIAL_ADVANTAGE';
+                    const headline = favorable
                         ? 'CHURN IN — potential TCI advantage (read only)'
                         : 'WAIT — modeled TCI churn does not pay';
                     return `<div><b>${headline}</b></div>
@@ -4166,10 +4566,10 @@ ${createBrainHeader()}
                         </details>`;
                 })() : `<b>WAIT — no fully funded TCI transaction found.</b>
                     <details><summary>Why?</summary><div>Eligible monetary holdings and entered available cash must finance TCI and allow their repurchase after TCI is sold. Future bank interest cannot finance today's transactions. Non-monetary strategic holdings remain protected.</div></details>`;
-                churnResult.innerHTML=`${simulationBanner}${collectBeforeSale}${detail}`;
-            } catch(err) {
-                churnResult.textContent=((simulateEightDays||simulateOwnedTci)?'TEST ONLY — ':'')+'Portfolio scan unavailable: '+String(err?.message||'request failed')+'. No recommendation made.';
-            } finally {churnButton.disabled=false;}
+                churnResult.innerHTML = `${simulationBanner}${collectBeforeSale}${detail}`;
+            } catch (err) {
+                churnResult.textContent = ((simulateEightDays || simulateOwnedTci) ? 'TEST ONLY — ' : '') + 'Portfolio scan unavailable: ' + String(err?.message || 'request failed') + '. No recommendation made.';
+            } finally { churnButton.disabled = false; }
         });
 
         bankFetchButton.addEventListener('click', async () => {
@@ -4185,7 +4585,7 @@ ${createBrainHeader()}
             try {
                 const response = await api(
                     `https://api.torn.com/v2/user/money?key=${encodeURIComponent(key)}`,
-                    {label:'Bank Intelligence',timeoutMs:15000}
+                    { label: 'Bank Intelligence', timeoutMs: 15000 }
                 );
                 const bank = response?.data?.money?.city_bank;
                 if (!bank || typeof bank !== 'object') throw new Error('No city_bank object returned.');
@@ -4213,15 +4613,15 @@ ${createBrainHeader()}
                 const reason = answer === 'no'
                     ? 'TCI was not active: hypothetical extra profit = reported profit × 10%.'
                     : answer === 'yes'
-                    ? 'TCI was active: the portion already included = reported profit ÷ 11 (not additional income).'
-                    : 'Select Yes or No above, then Save Settings. No TCI bonus is assumed.';
+                        ? 'TCI was active: the portion already included = reported profit ÷ 11 (not additional income).'
+                        : 'Select Yes or No above, then Save Settings. No TCI bonus is assumed.';
                 // Valuation only: fetch the same Torn stock feed and price normalizer already
                 // used by the existing optimizer. Never substitute a guessed share price.
                 let tciValuation = '<div style="opacity:.8;margin-top:7px;">Live TCI price unavailable; ROI not calculated.</div>';
                 try {
                     const stockResponse = await api(
                         `https://api.torn.com/torn/?selections=stocks&key=${encodeURIComponent(key)}`,
-                        {label:'Live TCI price',timeoutMs:API_TIMEOUTS.stocks}
+                        { label: 'Live TCI price', timeoutMs: API_TIMEOUTS.stocks }
                     );
                     const { byAcronym } = normalizeMarketStocks(stockResponse?.data?.stocks || {});
                     const tciSharePrice = Number(byAcronym.TCI?.price);
@@ -4279,11 +4679,11 @@ ${createBrainHeader()}
 
             cashInput.value = Number(digits).toLocaleString('en-US');
         });
-const strategicTargetSelect = document.getElementById('wes-strategic-target');
-strategicTargetSelect?.addEventListener('change', () => {
-    saveStrategicTarget();
-    run();
-});
+        const strategicTargetSelect = document.getElementById('wes-strategic-target');
+        strategicTargetSelect?.addEventListener('change', () => {
+            saveStrategicTarget();
+            run();
+        });
         document.getElementById('brain-settings-button').onclick = () => {
             const settingsPanel =
                 document.getElementById('brain-settings-panel');
