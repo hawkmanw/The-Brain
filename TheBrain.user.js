@@ -899,7 +899,7 @@
 
         return Object.entries(property.upgrades)
             .map(([id, upgrade]) => `
-            <label style="display:flex;align-items:center;gap:7px;margin:5px 0;">
+            <label>
                 <input
                     type="checkbox"
                     class="wes-elt-upgrade"
@@ -1529,8 +1529,7 @@
 
         return `
         <select id="wes-strategic-target"
-                aria-label="Strategic stock target"
-                style="width:280px;max-width:90%;padding:6px;">
+        aria-label="Strategic stock target">
             <option value="">None</option>
             ${options}
         </select>
@@ -1570,7 +1569,7 @@
 
     function buildStrategicSaleControls(owned = latestOwnedShares) {
         if (!owned) {
-            return '<div style="color:#888;">Analyze your portfolio to identify strategic holdings.</div>';
+            return '<div>Analyze your portfolio to identify strategic holdings.</div>';
         }
 
         const savedLimits = getStrategicSaleLimits();
@@ -1587,7 +1586,7 @@
             .sort((a, b) => a.acronym.localeCompare(b.acronym));
 
         if (!candidates.length) {
-            return '<div style="color:#888;">No completed strategic-benefit blocks were detected.</div>';
+            return '<div>No completed strategic-benefit blocks were detected.</div>';
         }
 
         return candidates.map(({ acronym, completed }) => {
@@ -1599,13 +1598,12 @@
             `).join('');
 
             return `
-                <label style="display:inline-flex;align-items:center;gap:5px;padding:4px 6px;white-space:nowrap;">
+                <label>
                     <b>${acronym}</b>
                     <select class="wes-strategic-sale-limit"
-                            data-acronym="${acronym}"
-                            data-max-blocks="${completed}"
-                            aria-label="${acronym} eligible blocks"
-                            style="width:48px;padding:2px;">
+        data-acronym="${acronym}"
+        data-max-blocks="${completed}"
+        aria-label="${acronym} eligible blocks">
                         ${options}
                     </select>
                 </label>
@@ -3728,39 +3726,41 @@ ${createBrainHeader()}
                                     </div>
 
                                     <div id="wes-elt-settings" style="margin-top:14px;">
-    <div style="font-weight:700;margin-bottom:4px;">
-        ELT — Planned Property Upgrades
-    </div>
+    <div>
+    <b>ELT — Planned Property Upgrades</b>
+</div>
 
-    <div style="font-size:12px;opacity:.8;margin-bottom:6px;">
-        Choose the property you plan to upgrade. The Brain will later compare
-        ELT savings against the real cost of temporarily churning stock benefits.
-    </div>
+    <div>
+    Choose the property you plan to upgrade. The Brain will later compare
+    ELT savings against the real cost of temporarily churning stock benefits.
+</div>
 
-    <select id="wes-elt-property"
-            style="width:280px;max-width:90%;padding:6px;">
+    <select id="wes-elt-property">
         <option value="PI">Private Island</option>
         <option value="CASTLE">Castle</option>
     </select>
     <div id="wes-elt-upgrade-controls"></div>
 </div>
 
-                                    <div style="margin-top:14px;">
-                                        <label for="wes-tci-active-at-start" style="display:block;font-weight:700;margin-bottom:4px;">
-                                            TCI — Current Bank Investment
-                                        </label>
-                                        <div style="font-size:12px;opacity:.8;margin-bottom:6px;">
-                                            Was the TCI 10% interest benefit already active when you started your current bank investment?
-                                        </div>
-                                        <select id="wes-tci-active-at-start" style="max-width:100%;padding:5px;">
-                                            <option value="">Not specified</option>
-                                            <option value="yes">Yes — bonus included</option>
-                                            <option value="no">No — bonus not included</option>
-                                        </select>
-                                        <div style="font-size:11px;opacity:.7;margin-top:5px;">
-                                            Saved for future bank valuation. This setting does not yet affect portfolio recommendations.
-                                        </div>
-                                    </div>
+                                    <div>
+    <label for="wes-tci-active-at-start">
+        <b>TCI — Current Bank Investment</b>
+    </label>
+
+    <div>
+        Was the TCI 10% interest benefit already active when you started your current bank investment?
+    </div>
+
+    <select id="wes-tci-active-at-start">
+        <option value="">Not specified</option>
+        <option value="yes">Yes — bonus included</option>
+        <option value="no">No — bonus not included</option>
+    </select>
+
+    <div>
+        Saved for future bank valuation. This setting does not yet affect portfolio recommendations.
+    </div>
+</div>
 
                                     <div style="display:none;margin-top:12px;padding:10px;border:1px solid #555;border-radius:4px;max-width:580px;">
                                         <div style="font-weight:700;margin-bottom:5px;">Bank Intelligence — TCI ROI</div>
