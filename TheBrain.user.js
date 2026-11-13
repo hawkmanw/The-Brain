@@ -157,6 +157,8 @@
     const STRATEGIC_TARGET_STORAGE = 'wes_stock_strategic_target_v61';
     const TCI_BANK_INVESTMENT_STORAGE = 'wes_brain_tci_bank_investment_start_v620';
     const TCI_BANK_ACTIVE_STORAGE = 'wes_brain_tci_bank_active_at_start_v613';
+    const ELT_PROPERTY_STORAGE = 'wes_brain_elt_property_v640';
+    const ELT_UPGRADES_STORAGE = 'wes_brain_elt_upgrades_v640';
     // Torn charges a 0.1% fee on the total value of shares sold.
     const STOCK_SALE_FEE_RATE = 0.001;
     // Pure owned-TCI comparison shared by live Why? and offline diagnostics.
@@ -495,6 +497,9 @@
         results.sort((a, b) => b.net - a.net || a.picked.length - b.picked.length);
         return results;
     };
+    function evaluateTemporaryBenefitFunding(options) {
+        return evaluateTciFunding(options);
+    }
     const evaluateOwnedTciSale = ({ shares, required, blockValue, annualBonus, liquidCash, opportunities, feeRate = STOCK_SALE_FEE_RATE }) => {
         const ownsBlock = shares >= required;
         const saleCash = blockValue * (1 - feeRate);
@@ -748,6 +753,185 @@
         YAZ: { name: 'Yazoo', required: 1000000, rewardType: 'benefit', description: 'Free Banner Advertising' },
         BAG: { name: "Big Al's Gun Shop", required: 3000000, rewardType: 'special', description: 'Ammo Pack' }
     };
+
+    const ELT_PROPERTY_UPGRADES = Object.freeze({
+        CASTLE: {
+            label: 'Castle',
+            baseCost: 200000000,
+            upgrades: Object.freeze({
+                interiorSufficient: { label: 'Interior Modification — Sufficient', cost: 50000000 },
+                interiorSuperior: { label: 'Interior Modification — Superior', cost: 100000000 },
+                hotTub: { label: 'Hot Tub', cost: 17000 },
+                sauna: { label: 'Sauna', cost: 12000 },
+                poolSmall: { label: 'Pool — Small', cost: 35000 },
+                poolMedium: { label: 'Pool — Medium', cost: 100000 },
+                poolLarge: { label: 'Pool — Large', cost: 500000 },
+                shootingRange: { label: 'Advanced Shooting Range', cost: 250000 },
+                openBar: { label: 'Open Bar', cost: 9000 },
+                vaultSmall: { label: 'Vault — Small', cost: 20000000 },
+                vaultMedium: { label: 'Vault — Medium', cost: 42000000 },
+                vaultLarge: { label: 'Vault — Large', cost: 98000000 },
+                vaultExtraLarge: { label: 'Vault — Extra Large', cost: 215000000 },
+                medicalFacility: { label: 'Medical Facility', cost: 17000000 }
+            })
+        },
+
+        PI: {
+            label: 'Private Island',
+            baseCost: 500000000,
+            upgrades: Object.freeze({
+                interiorSufficient: { label: 'Interior Modification — Sufficient', cost: 125000000 },
+                interiorSuperior: { label: 'Interior Modification — Superior', cost: 250000000 },
+                hotTub: { label: 'Hot Tub', cost: 17000 },
+                sauna: { label: 'Sauna', cost: 12000 },
+                poolSmall: { label: 'Pool — Small', cost: 35000 },
+                poolMedium: { label: 'Pool — Medium', cost: 100000 },
+                poolLarge: { label: 'Pool — Large', cost: 500000 },
+                shootingRange: { label: 'Advanced Shooting Range', cost: 250000 },
+                openBar: { label: 'Open Bar', cost: 9000 },
+                vaultSmall: { label: 'Vault — Small', cost: 20000000 },
+                vaultMedium: { label: 'Vault — Medium', cost: 42000000 },
+                vaultLarge: { label: 'Vault — Large', cost: 98000000 },
+                vaultExtraLarge: { label: 'Vault — Extra Large', cost: 215000000 },
+                medicalFacility: { label: 'Medical Facility', cost: 17000000 },
+                airstrip: { label: 'Airstrip with Plane', cost: 75000000 },
+                privateYacht: { label: 'Private Yacht', cost: 895000000 }
+            })
+        }
+    });
+
+    function calculateEltUpgradePlan(propertyKey, selectedUpgradeIds = []) {
+        const property = ELT_PROPERTY_UPGRADES[propertyKey];
+
+        if (!property) {
+            return {
+                propertyKey,
+                propertyLabel: '',
+                selectedUpgrades: [],
+                upgradeCost: 0,
+                eltSavings: 0
+            };
+        }
+
+        const selectedUpgrades = selectedUpgradeIds
+            .map(id => ({
+                id,
+                ...property.upgrades[id]
+            }))
+            .filter(upgrade =>
+                upgrade.label &&
+                Number.isFinite(upgrade.cost) &&
+                upgrade.cost > 0
+            );
+
+        const upgradeCost = selectedUpgrades.reduce(
+            (total, upgrade) => total + upgrade.cost,
+            0
+        );
+
+        return {
+            propertyKey,
+            propertyLabel: property.label,
+            selectedUpgrades,
+            upgradeCost,
+            eltSavings: upgradeCost * 0.10
+        };
+    }
+
+    function getEltUpgradeSettings() {
+        const propertyKey =
+            localStorage.getItem(ELT_PROPERTY_STORAGE) || 'PI';
+
+        let selectedUpgradeIds = [];
+
+        try {
+            const saved = JSON.parse(
+                localStorage.getItem(ELT_UPGRADES_STORAGE) || '[]'
+            );
+
+            if (Array.isArray(saved)) {
+                selectedUpgradeIds = saved;
+            }
+        } catch (error) {
+            selectedUpgradeIds = [];
+        }
+
+        return {
+            propertyKey:
+                ELT_PROPERTY_UPGRADES[propertyKey]
+                    ? propertyKey
+                    : 'PI',
+            selectedUpgradeIds
+        };
+    }
+
+    function saveEltUpgradeSettings(propertyKey, selectedUpgradeIds = []) {
+        const safePropertyKey =
+            ELT_PROPERTY_UPGRADES[propertyKey]
+                ? propertyKey
+                : 'PI';
+
+        const validUpgradeIds = selectedUpgradeIds.filter(id =>
+            ELT_PROPERTY_UPGRADES[safePropertyKey].upgrades[id]
+        );
+
+        localStorage.setItem(
+            ELT_PROPERTY_STORAGE,
+            safePropertyKey
+        );
+
+        localStorage.setItem(
+            ELT_UPGRADES_STORAGE,
+            JSON.stringify(validUpgradeIds)
+        );
+
+        return {
+            propertyKey: safePropertyKey,
+            selectedUpgradeIds: validUpgradeIds
+        };
+    }
+    function buildEltUpgradeControls(propertyKey, selectedUpgradeIds = []) {
+        const property = ELT_PROPERTY_UPGRADES[propertyKey];
+
+        if (!property) return '';
+
+        const selected = new Set(selectedUpgradeIds);
+
+        return Object.entries(property.upgrades)
+            .map(([id, upgrade]) => `
+            <label style="display:flex;align-items:center;gap:7px;margin:5px 0;">
+                <input
+                    type="checkbox"
+                    class="wes-elt-upgrade"
+                    data-upgrade-id="${id}"
+                    ${selected.has(id) ? 'checked' : ''}
+                >
+                <span>
+                    ${upgrade.label}
+                    — ${money(upgrade.cost)}
+                </span>
+            </label>
+        `)
+            .join('');
+    }
+    function parseCompactNumber(value) {
+        const text = String(value)
+            .trim()
+            .toLowerCase()
+            .replace(/,/g, '');
+
+        const match = text.match(/^(-?\d+(?:\.\d+)?)\s*([kmb])?$/);
+
+        if (!match) return NaN;
+
+        const multiplier = {
+            k: 1e3,
+            m: 1e6,
+            b: 1e9
+        }[match[2]] || 1;
+
+        return Number(match[1]) * multiplier;
+    }
 
     function num(v) { const n = Number(String(v).replace(/[,$\s]/g, '')); return Number.isFinite(n) ? n : 0; }
     function money(n) { if (n >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B'; if (n >= 1e6) return '$' + (n / 1e6).toFixed(1) + 'M'; return '$' + Math.round(n).toLocaleString(); }
@@ -2824,7 +3008,7 @@ Current portfolio income:
                     const tciCost =
                         tciSharesNeeded * tciPrice;
 
-                    const fundingResults = evaluateTciFunding({
+                    const fundingResults = evaluateTemporaryBenefitFunding({
                         eligible: fundingCandidates.eligible,
                         cash: liquidCash,
                         tciCost,
@@ -3543,6 +3727,24 @@ ${createBrainHeader()}
                                         </div>
                                     </div>
 
+                                    <div id="wes-elt-settings" style="margin-top:14px;">
+    <div style="font-weight:700;margin-bottom:4px;">
+        ELT — Planned Property Upgrades
+    </div>
+
+    <div style="font-size:12px;opacity:.8;margin-bottom:6px;">
+        Choose the property you plan to upgrade. The Brain will later compare
+        ELT savings against the real cost of temporarily churning stock benefits.
+    </div>
+
+    <select id="wes-elt-property"
+            style="width:280px;max-width:90%;padding:6px;">
+        <option value="PI">Private Island</option>
+        <option value="CASTLE">Castle</option>
+    </select>
+    <div id="wes-elt-upgrade-controls"></div>
+</div>
+
                                     <div style="margin-top:14px;">
                                         <label for="wes-tci-active-at-start" style="display:block;font-weight:700;margin-bottom:4px;">
                                             TCI — Current Bank Investment
@@ -3610,6 +3812,16 @@ ${createBrainHeader()}
 
 
         const cashInput = document.getElementById('wes-stock-cash');
+        const normalizeCashInput = () => {
+            const parsed = parseCompactNumber(cashInput.value);
+
+            if (Number.isFinite(parsed)) {
+                cashInput.value = Math.round(parsed).toLocaleString('en-US');
+            }
+        };
+
+        cashInput.addEventListener('blur', normalizeCashInput);
+        cashInput.addEventListener('change', normalizeCashInput);
         const keyInput = document.getElementById('wes-stock-key');
         const savedCash = localStorage.getItem(CASH_STORAGE) || '';
         const savedKey = localStorage.getItem(KEY_STORAGE) || '';
@@ -3618,6 +3830,20 @@ ${createBrainHeader()}
         const tciSetting = localStorage.getItem(TCI_BANK_ACTIVE_STORAGE) || '';
         if (['yes', 'no'].includes(tciSetting)) {
             document.getElementById('wes-tci-active-at-start').value = tciSetting;
+        }
+        const eltSettings = getEltUpgradeSettings();
+        const eltPropertySelect =
+            document.getElementById('wes-elt-property');
+
+        if (eltPropertySelect) {
+            eltPropertySelect.value = eltSettings.propertyKey;
+
+            eltPropertySelect.addEventListener('change', () => {
+                saveEltUpgradeSettings(
+                    eltPropertySelect.value,
+                    []
+                );
+            });
         }
 
         // Read-only bank intelligence. The saved answer is scoped to a specific investment start.
@@ -4670,14 +4896,37 @@ ${createBrainHeader()}
         });
 
         cashInput.addEventListener('input', () => {
-            const digits = cashInput.value.replace(/\D/g, '');
+            const raw = cashInput.value
+                .replace(/,/g, '')
+                .trim();
 
-            if (digits === '') {
+            if (raw === '') {
                 cashInput.value = '';
                 return;
             }
 
-            cashInput.value = Number(digits).toLocaleString('en-US');
+            // Torn-style shorthand: expand immediately when K, M or B is entered.
+            if (/[kmb]$/i.test(raw)) {
+                const parsed = parseCompactNumber(raw);
+
+                if (Number.isFinite(parsed)) {
+                    cashInput.value = Math.round(parsed).toLocaleString('en-US');
+                    return;
+                }
+            }
+
+            // Allow an unfinished number, including a space before the suffix.
+            if (/^\d*\.?\d*\s*$/i.test(raw)) {
+                cashInput.value = raw;
+            }
+        });
+
+        cashInput.addEventListener('blur', () => {
+            const parsed = parseCompactNumber(cashInput.value);
+
+            if (Number.isFinite(parsed)) {
+                cashInput.value = Math.round(parsed).toLocaleString('en-US');
+            }
         });
         const strategicTargetSelect = document.getElementById('wes-strategic-target');
         strategicTargetSelect?.addEventListener('change', () => {
