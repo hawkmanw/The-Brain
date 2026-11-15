@@ -326,7 +326,7 @@
             };
         }
     }
-    function buildTciFundingCandidates({
+    function evaluateTemporaryBenefitFunding({
         owned,
         byAcronym,
         v2BonusBySymbol
@@ -438,68 +438,220 @@
 
         return { eligible, unknown };
     }
-    const evaluateTciFunding = ({ eligible, cash, tciCost, bonus, duration,
-        daysToMaturity, tciSaleValue = tciCost, feeRate = STOCK_SALE_FEE_RATE }) => {
-        if (!(tciCost > 0 && bonus >= 0 && duration > 0) ||
-            !Number.isFinite(daysToMaturity) || daysToMaturity < 0 ||
-            !Number.isFinite(cash) || cash < 0) return [];
+    const evaluateTemporaryBenefitFundingCore = ({
+        eligible,
+        cash,
+        purchaseCost,
+        benefitValue,
+        exitValue = purchaseCost,
+        exitDay,
+        evaluationHorizon,
+        feeRate = STOCK_SALE_FEE_RATE
+    }) => {
+        if (
+            !(purchaseCost > 0) ||
+            !Number.isFinite(benefitValue) ||
+            benefitValue < 0 ||
+            !Number.isFinite(exitValue) ||
+            exitValue < 0 ||
+            !Number.isFinite(exitDay) ||
+            exitDay < 0 ||
+            !Number.isFinite(evaluationHorizon) ||
+            evaluationHorizon < exitDay ||
+            !Number.isFinite(cash) ||
+            cash < 0
+        ) {
+            return [];
+        }
+
         const grouped = new Map();
+
         for (const option of eligible) {
             const group = option.symbol;
-            if (!grouped.has(group)) grouped.set(group, []);
+
+            if (!grouped.has(group)) {
+                grouped.set(group, []);
+            }
+
             grouped.get(group).push(option);
         }
+
         const groups = [...grouped.values()];
-        // A strict upper bound ensures a large portfolio never freezes Firefox.
+
         let combinations = 1;
+
         for (const options of groups) {
             combinations *= options.length + 1;
-            if (combinations > 262144) return [];
+
+            if (combinations > 262144) {
+                return [];
+            }
         }
-        const saleTciDay = daysToMaturity + 1;
-        const bonusPayableDay = daysToMaturity + duration;
+
         const results = [];
         const picked = [];
+
         const score = () => {
-            const proceeds = picked.reduce((v, c) => v + c.value * (1 - feeRate), 0);
-            if (proceeds + cash + 1e-6 < tciCost) return;
-            const buyback = picked.reduce((v, c) => v + c.value, 0);
-            const remainingAfterPurchase = cash + proceeds - tciCost;
-            const afterTciSale = remainingAfterPurchase + tciSaleValue * (1 - feeRate);
-            if (afterTciSale + 1e-6 < buyback) return;
-            const lostBenefits = picked.reduce((sum, c) => {
-                const ev = churnEventDifference(c, bonusPayableDay, saleTciDay);
-                return sum + (ev ? ev.difference : Infinity);
-            }, 0);
-            if (!Number.isFinite(lostBenefits)) return;
-            const feeOnFundingSales = picked.reduce((sum, c) => sum + c.value * feeRate, 0);
-            const feeOnTciSale = tciSaleValue * feeRate;
-            const fees = feeOnFundingSales + feeOnTciSale;
-            const totalChurnCost = lostBenefits + fees;
-            const net = bonus - totalChurnCost;
+            const proceeds = picked.reduce(
+                (value, candidate) =>
+                    value + candidate.value * (1 - feeRate),
+                0
+            );
+
+            if (proceeds + cash + 1e-6 < purchaseCost) {
+                return;
+            }
+
+            const buyback = picked.reduce(
+                (value, candidate) =>
+                    value + candidate.value,
+                0
+            );
+
+            const remainingAfterPurchase =
+                cash + proceeds - purchaseCost;
+
+            const afterBenefitSale =
+                remainingAfterPurchase +
+                exitValue * (1 - feeRate);
+
+            if (afterBenefitSale + 1e-6 < buyback) {
+                return;
+            }
+
+            const lostBenefits = picked.reduce(
+                (sum, candidate) => {
+                    const events = churnEventDifference(
+                        candidate,
+                        evaluationHorizon,
+                        exitDay
+                    );
+
+                    return sum +
+                        (events ? events.difference : Infinity);
+                },
+                0
+            );
+
+            if (!Number.isFinite(lostBenefits)) {
+                return;
+            }
+
+            const feeOnFundingSales = picked.reduce(
+                (sum, candidate) =>
+                    sum + candidate.value * feeRate,
+                0
+            );
+
+            const feeOnExitSale =
+                exitValue * feeRate;
+
+            const fees =
+                feeOnFundingSales +
+                feeOnExitSale;
+
+            const totalChurnCost =
+                lostBenefits +
+                fees;
+
+            const net =
+                benefitValue -
+                totalChurnCost;
+
             results.push({
-                picked: [...picked], net, totalChurnCost,
-                breakEvenBankBonus: totalChurnCost, lostBenefits, fees,
-                feeOnFundingSales, feeOnTciSale, proceeds, buyback,
-                remainingAfterPurchase, afterTciSale, cushion: Math.max(0, net),
-                liquidAfterRepurchase: afterTciSale - buyback
+                picked: [...picked],
+
+                net,
+                totalChurnCost,
+
+                benefitValue,
+                breakEvenBenefitValue: totalChurnCost,
+
+                lostBenefits,
+                fees,
+
+                feeOnFundingSales,
+                feeOnExitSale,
+
+                proceeds,
+                buyback,
+
+                remainingAfterPurchase,
+                afterBenefitSale,
+
+                cushion: Math.max(0, net),
+
+                liquidAfterRepurchase:
+                    afterBenefitSale - buyback,
+
+                // Compatibility aliases for existing TCI code.
+                breakEvenBankBonus: totalChurnCost,
+                feeOnTciSale: feeOnExitSale,
+                afterTciSale: afterBenefitSale
             });
         };
-        const search = i => {
-            if (i === groups.length) { score(); return; }
-            search(i + 1); // do not sell this holding
-            for (const option of groups[i]) {
+
+        const search = index => {
+            if (index === groups.length) {
+                score();
+                return;
+            }
+
+            search(index + 1);
+
+            for (const option of groups[index]) {
                 picked.push(option);
-                search(i + 1);
+                search(index + 1);
                 picked.pop();
             }
         };
+
         search(0);
-        results.sort((a, b) => b.net - a.net || a.picked.length - b.picked.length);
+
+        results.sort(
+            (a, b) =>
+                b.net - a.net ||
+                a.picked.length - b.picked.length
+        );
+
         return results;
     };
     function evaluateTemporaryBenefitFunding(options) {
-        return evaluateTciFunding(options);
+        const purchaseCost =
+            options.purchaseCost ??
+            options.tciCost;
+
+        const benefitValue =
+            options.benefitValue ??
+            options.bonus;
+
+        const exitValue =
+            options.exitValue ??
+            options.tciSaleValue ??
+            purchaseCost;
+
+        const exitDay =
+            Number.isFinite(options.exitDay)
+                ? options.exitDay
+                : options.daysToMaturity + 1;
+
+        const evaluationHorizon =
+            Number.isFinite(options.evaluationHorizon)
+                ? options.evaluationHorizon
+                : options.daysToMaturity + options.duration;
+
+        return evaluateTemporaryBenefitFundingCore({
+            eligible: options.eligible,
+            cash: options.cash,
+            purchaseCost,
+            benefitValue,
+            exitValue,
+            exitDay,
+            evaluationHorizon,
+            feeRate:
+                options.feeRate ??
+                STOCK_SALE_FEE_RATE
+        });
     }
     const evaluateOwnedTciSale = ({ shares, required, blockValue, annualBonus, liquidCash, opportunities, feeRate = STOCK_SALE_FEE_RATE }) => {
         const ownsBlock = shares >= required;
@@ -3156,7 +3308,7 @@ Current portfolio income:
                     tciWindowState === 'EVALUATE' &&
                     termBonus !== null
                 ) {
-                    const fundingCandidates = buildTciFundingCandidates({
+                    const fundingCandidates = evaluateTemporaryBenefitFunding({
                         owned,
                         byAcronym,
                         v2BonusBySymbol
@@ -4000,23 +4152,23 @@ ${createBrainHeader()}
             const a1 = { ...fixture('A', 600, 7, 6, 10), shares: 10, soldIncrements: 1 };
             const a2 = { ...fixture('A', 1000, 7, 6, 10), shares: 30, soldIncrements: 2 };
             const b1 = { ...fixture('B', 600, 7, 6, 10), shares: 5 };
-            const groupedPlans = evaluateTciFunding({ ...base, cash: 5, eligible: [a1, a2, b1] });
+            const groupedPlans = evaluateTemporaryBenefitFunding({ ...base, cash: 5, eligible: [a1, a2, b1] });
             check('Partial-block alternatives are mutually exclusive per ticker',
                 groupedPlans.length > 0 && groupedPlans.every(p => new Set(p.picked.map(c => c.symbol)).size === p.picked.length));
             check('Funding can select a partial block instead of whole holding',
                 groupedPlans.some(p => p.picked.some(c => c.symbol === 'A' && c.soldIncrements === 1)));
-            const noSales = evaluateTciFunding({ ...base, eligible: [] });
+            const noSales = evaluateTemporaryBenefitFunding({ ...base, eligible: [] });
             check('Cash-only purchase charges the TCI sale fee once',
                 noSales.length === 1 && close(noSales[0].fees, 1) && close(noSales[0].net, 99));
             const nearly = fixture('TEST7', 1000, 7, 6, 10);
-            const seven = evaluateTciFunding({ ...base, cash: 5, eligible: [nearly] });
+            const seven = evaluateTemporaryBenefitFunding({ ...base, cash: 5, eligible: [nearly] });
             check('Funding sale requires net proceeds, not gross face value', seven.length === 1);
             check('Rebuy budget includes both sale fees', seven.length === 1 && close(seven[0].fees, 2));
             const ev = churnEventDifference(nearly, 98, 9);
             check('Payout-event difference uses the same tested 7-day cycle',
                 seven.length === 1 && close(seven[0].lostBenefits, ev.difference));
             check('No future bonus funds the stock repurchase',
-                evaluateTciFunding({ ...base, cash: 0, eligible: [nearly] }).length === 0);
+                evaluateTemporaryBenefitFunding({ ...base, cash: 0, eligible: [nearly] }).length === 0);
             const ready = fixture('READY', 1000, 7, 7, 10, true);
             const readyEv = churnEventDifference(ready, 90, 9);
             check('READY reward counted as collected before day-zero sale',
@@ -4030,14 +4182,14 @@ ${createBrainHeader()}
             check('Two increments multiply lost payout value by two',
                 multiEv !== null && close(multiEv.difference, 2 * ev.difference));
             check('Valid multiple increments can fund TCI',
-                evaluateTciFunding({ ...base, cash: 5, eligible: [multi] }).length === 1);
+                evaluateTemporaryBenefitFunding({ ...base, cash: 5, eligible: [multi] }).length === 1);
             const bad = { ...multi, increment: 3 };
             check('Owned 3 blocks with only 2 activated is valid but estimated',
-                evaluateTciFunding({ ...base, cash: 5, eligible: [bad] }).length === 1 &&
+                evaluateTemporaryBenefitFunding({ ...base, cash: 5, eligible: [bad] }).length === 1 &&
                 churnEventDifference(bad, 98, 9)?.payoutEstimate === true);
             const impossible = { ...multi, increment: 1, liveBonus: { ...multi.liveBonus, increment: 3 } };
             check('API activated payout cannot exceed owned completed blocks',
-                evaluateTciFunding({ ...base, cash: 5, eligible: [impossible] }).length === 0);
+                evaluateTemporaryBenefitFunding({ ...base, cash: 5, eligible: [impossible] }).length === 0);
             const thsFixture = {
                 ...multi, increment: 2, soldIncrements: 1,
                 liveBonus: { ...multi.liveBonus, increment: 1 }
@@ -4110,7 +4262,7 @@ ${createBrainHeader()}
             check('Partial loss charges only sold increment',
                 partialEv !== null && close(partialEv.difference,
                     (partialEv.holdEvents - partialEv.churnEvents) * partialCycle.payout));
-            const neg = evaluateTciFunding({ ...base, cash: 2000, bonus: 0, eligible: [] });
+            const neg = evaluateTemporaryBenefitFunding({ ...base, cash: 2000, bonus: 0, eligible: [] });
             check('Zero bonus does not fabricate a profit', neg.length === 1 && neg[0].net < 0);
             // Actual purchase-window branch validation, not only arithmetic checks.
             check('Day 9 stays WAIT', tciWindowDecision(9) === 'WAIT');
@@ -4121,15 +4273,15 @@ ${createBrainHeader()}
                 tciWindowDecision(40, true) === 'OWNED_REVIEW');
             check('A cash-financed positive case is distinguished from WAIT',
                 tciFundingOutcome(noSales) === 'POTENTIAL_ADVANTAGE');
-            const negative = evaluateTciFunding({ ...base, cash: 2000, bonus: 0, eligible: [] });
+            const negative = evaluateTemporaryBenefitFunding({ ...base, cash: 2000, bonus: 0, eligible: [] });
             check('A fully funded but negative-margin case is rejected',
                 tciFundingOutcome(negative) === 'UNPROFITABLE');
             check('An unfundable purchase is reported instead of invented',
-                tciFundingOutcome(evaluateTciFunding({ ...base, cash: 1, eligible: [] })) === 'UNFUNDED');
+                tciFundingOutcome(evaluateTemporaryBenefitFunding({ ...base, cash: 1, eligible: [] })) === 'UNFUNDED');
             // Verify one-cycle dollar break-even incorporates actual benefit resets.
             const sevenDayCase = fixture('ITEM', 1000, 7, 6, 200);
             const cashMonthCase = fixture('CASH', 1000, 31, 30, 400);
-            const realCycle = evaluateTciFunding({
+            const realCycle = evaluateTemporaryBenefitFunding({
                 eligible: [sevenDayCase, cashMonthCase],
                 cash: 5, tciCost: 1900, bonus: 5000, duration: 90, daysToMaturity: 8
             });
@@ -4139,7 +4291,7 @@ ${createBrainHeader()}
             check('Break-even bank bonus equals modeled real churn costs',
                 !!both && close(both.breakEvenBankBonus, both.totalChurnCost) &&
                 close(both.net, 5000 - both.breakEvenBankBonus));
-            const exactBreakEven = both ? evaluateTciFunding({
+            const exactBreakEven = both ? evaluateTemporaryBenefitFunding({
                 eligible: [sevenDayCase, cashMonthCase],
                 cash: 5, tciCost: 1900, bonus: both.breakEvenBankBonus, duration: 90, daysToMaturity: 8
             })
@@ -4330,7 +4482,7 @@ ${createBrainHeader()}
                 simulatedOwner.status === 'REVIEW_SELL' &&
                 authorizeLiveTciSale(simulatedOwner, simulatedOwner.keepIncome, 1500000));
             const simulatedEightDay = tciWindowDecision(8, false);
-            const simulatedEightDayFunding = evaluateTciFunding({
+            const simulatedEightDayFunding = evaluateTemporaryBenefitFunding({
                 eligible: [], cash: 2000, tciCost: 1000, bonus: 100,
                 duration: 90, daysToMaturity: 8, feeRate: 0.001
             });
@@ -4500,7 +4652,7 @@ ${createBrainHeader()}
                 await refreshLiveDividendValues(key);
                 const protectedStocks = Object.entries(owned).filter(([symbol, shares]) =>
                     shares > 0 && STOCKS[symbol]?.rewardType === 'benefit' && symbol !== 'TCI').map(([symbol]) => symbol);
-                const { eligible, unknown } = buildTciFundingCandidates({
+                const { eligible, unknown } = evaluateTemporaryBenefitFunding({
                     owned,
                     byAcronym,
                     v2BonusBySymbol
@@ -4597,7 +4749,7 @@ ${createBrainHeader()}
                     // Incomplete real TCI holdings are credited at their actual share count.
                     // A completed block uses an OUT-only test; no fictitious IN purchase.
                     const alreadyComplete = existingTCI >= requiredTCI;
-                    const plans = alreadyComplete ? [] : evaluateTciFunding({
+                    const plans = alreadyComplete ? [] : evaluateTemporaryBenefitFunding({
                         eligible, cash, tciCost,
                         tciSaleValue, bonus, duration, daysToMaturity: testDays
                     });
@@ -4843,7 +4995,7 @@ ${createBrainHeader()}
                 // available for purchasing or repurchasing shares in this model.
                 // Treat one bank term and today's prices as an evaluation snapshot.
                 const bonusPayableDay = daysToMaturity + duration;
-                const results = evaluateTciFunding({ eligible, cash, tciCost, bonus, duration, daysToMaturity });
+                const results = evaluateTemporaryBenefitFunding({ eligible, cash, tciCost, bonus, duration, daysToMaturity });
                 const best = results[0] || null;
                 const fundingOutcome = tciFundingOutcome(results);
                 const detail = best ? (() => {
