@@ -202,7 +202,18 @@
             ? firstHoldPayout + Math.max(0, Math.ceil((qualifiesAt - firstHoldPayout - 1e-8) / cfg.days)) * cfg.days
             : qualifiesAt;
         const churnEvents = churnPayments(firstRestoredPayout, cfg.days, horizon);
-        const deferredEvents = holdEvents - churnEvents;
+        const disruptionHorizon =
+            Math.min(
+                horizon,
+                firstRestoredPayout - 1e-8
+            );
+
+        const deferredEvents =
+            churnPayments(
+                firstHoldPayout,
+                cfg.days,
+                disruptionHorizon
+            );
         // A single ticker payout calendar governs every eligible increment.
         // Charge only scheduled event opportunities displaced by selling
         // these increments and repurchasing them at `away`.
@@ -223,6 +234,7 @@
             difference: deferredEvents * cfg.payout * sold
         };
     };
+
     const churnPayoutLossBounds = (holding, horizon, saleDay) => {
         const ev = churnEventDifference(holding, horizon, saleDay);
 
@@ -280,7 +292,6 @@
                 Array.isArray(result?.data?.stocks)
                     ? result.data.stocks
                     : [];
-
             for (const item of stockEntries) {
                 const symbol = idToAcronym[Number(item.id)];
                 const b = item.bonus;
@@ -326,7 +337,7 @@
             };
         }
     }
-    function evaluateTemporaryBenefitFunding({
+    function buildTemporaryBenefitFundingCandidates({
         owned,
         byAcronym,
         v2BonusBySymbol
@@ -456,8 +467,13 @@
             exitValue < 0 ||
             !Number.isFinite(exitDay) ||
             exitDay < 0 ||
-            !Number.isFinite(evaluationHorizon) ||
-            evaluationHorizon < exitDay ||
+            (
+                typeof evaluationHorizon !== 'function' &&
+                (
+                    !Number.isFinite(evaluationHorizon) ||
+                    evaluationHorizon < exitDay
+                )
+            ) ||
             !Number.isFinite(cash) ||
             cash < 0
         ) {
@@ -521,9 +537,21 @@
 
             const lostBenefits = picked.reduce(
                 (sum, candidate) => {
+                    const candidateHorizon =
+                        typeof evaluationHorizon === 'function'
+                            ? evaluationHorizon(candidate)
+                            : evaluationHorizon;
+
+                    if (
+                        !Number.isFinite(candidateHorizon) ||
+                        candidateHorizon < exitDay
+                    ) {
+                        return Infinity;
+                    }
+
                     const events = churnEventDifference(
                         candidate,
-                        evaluationHorizon,
+                        candidateHorizon,
                         exitDay
                     );
 
@@ -636,7 +664,8 @@
                 : options.daysToMaturity + 1;
 
         const evaluationHorizon =
-            Number.isFinite(options.evaluationHorizon)
+            typeof options.evaluationHorizon === 'function' ||
+                Number.isFinite(options.evaluationHorizon)
                 ? options.evaluationHorizon
                 : options.daysToMaturity + options.duration;
 
@@ -1339,7 +1368,7 @@ ${entries.map(([id, upgrade]) => `
             : required;
     }
     function isStrategicTargetOption(acronym) {
-        return isStrategicStock(acronym);
+        return isStrategicStock(acronym) && acronym !== 'ELT';
     }
 
     function clamp(n, min, max) {
@@ -2726,6 +2755,89 @@ ${entries.map(([id, upgrade]) => `
                 strategicSaleLimits,
                 strategicTarget
             );
+            // Advisory only — compare the protected portfolio with a fully
+            // ROI-optimized portfolio where every strategic holding may be sold.
+            const strategicHoldingsOwned = Object.keys(STOCKS)
+                .filter(isStrategicStock)
+                .filter(acronym =>
+                    completedStrategicBlockCount(
+                        acronym,
+                        Number(owned[acronym] || 0)
+                    ) > 0
+                );
+
+            const allStrategicSaleLimits = {
+                ...strategicSaleLimits
+            };
+
+            strategicHoldingsOwned.forEach(acronym => {
+                allStrategicSaleLimits[acronym] =
+                    Number.MAX_SAFE_INTEGER;
+            });
+
+            const fullyUnprotectedIdeal =
+                strategicHoldingsOwned.length
+                    ? buildStableIdealPortfolio(
+                        liquidCash,
+                        owned,
+                        byAcronym,
+                        allStrategicSaleLimits,
+                        ''
+                    )
+                    : null;
+
+            const strategicProtectionOpportunityCost =
+                fullyUnprotectedIdeal
+                    ? Math.max(
+                        0,
+                        fullyUnprotectedIdeal.idealPortfolio.yearlyIncome -
+                        stableIdeal.idealPortfolio.yearlyIncome
+                    )
+                    : 0;
+
+            const strategicProtectedCapital =
+                strategicHoldingsOwned.reduce(
+                    (total, acronym) => {
+                        const shares = completedStrategicTargetShares(
+                            acronym,
+                            Number(owned[acronym] || 0)
+                        );
+
+                        const price =
+                            Number(byAcronym[acronym]?.price || 0);
+
+                        return total + shares * price;
+                    },
+                    0
+                );
+
+            const strategicOpportunityCostWidget =
+                !strategicHoldingsOwned.length
+                    ? ''
+                    : `
+<details>
+    <summary>Strategic Holdings — Opportunity Cost</summary>
+    <div>
+        Protected strategic capital:
+        <b>${money(strategicProtectedCapital)}</b><br>
+
+        With strategic protections:
+        <b>${money(stableIdeal.idealPortfolio.yearlyIncome)}</b>/year
+        measurable stock income.<br>
+
+        If all strategic protections were removed:
+        <b>${money(fullyUnprotectedIdeal.idealPortfolio.yearlyIncome)}</b>/year
+        measurable stock income.<br>
+
+        Opportunity cost of protection:
+        <b>${money(strategicProtectionOpportunityCost)}</b>/year.<br><br>
+
+        Strategic gameplay benefits are intentionally not assigned
+        a monetary value. This comparison is advisory only; no
+        protected holding is being recommended for sale.
+    </div>
+</details>
+`;
             const unconstrainedSaleLimits = strategicTarget
                 ? {
                     ...strategicSaleLimits,
@@ -3243,7 +3355,312 @@ Current portfolio income:
                     <small>Range observed: ${money(pointsEvidence.lowestPrice)}–${money(pointsEvidence.highestPrice)} per point. This describes the listings returned by Torn, not the entire historical market.</small>
                 </div>`
                 : '';
+            // ELT live funding review — read only.
+            // Uses the same verified temporary-benefit funding engine as TCI.
+            const liveEltSettings = getEltUpgradeSettings();
 
+            const liveEltPlan = calculateEltUpgradePlan(
+                liveEltSettings.propertyKey,
+                liveEltSettings.selectedUpgradeIds
+            );
+
+            const eltSharesHeld = Number(owned.ELT || 0);
+            const eltPrice = Number(byAcronym.ELT?.price);
+
+            let liveEltFundingReview = null;
+
+            if (
+                liveEltPlan.eltSavings > 0 &&
+                Number.isFinite(eltPrice) &&
+                eltPrice > 0
+            ) {
+                const eltFundingRequirement = calculateEltFundingRequirement({
+                    ownedShares: eltSharesHeld,
+                    sharePrice: eltPrice,
+                    liquidCash
+                });
+
+                if (
+                    eltFundingRequirement &&
+                    eltFundingRequirement.sharesNeeded > 0
+                ) {
+                    const eltFundingCandidates =
+                        buildTemporaryBenefitFundingCandidates({
+                            owned,
+                            byAcronym,
+                            v2BonusBySymbol
+                        });
+
+                    const eltFundingResults =
+                        evaluateTemporaryBenefitFunding({
+                            eligible: eltFundingCandidates.eligible,
+                            cash: liquidCash,
+
+                            purchaseCost:
+                                eltFundingRequirement.purchaseCost,
+
+                            benefitValue:
+                                liveEltPlan.eltSavings,
+
+                            exitValue:
+                                eltFundingRequirement.purchaseCost,
+
+                            exitDay:
+                                PASSIVE_STOCK_ACTIVATION_DAYS,
+
+                            evaluationHorizon:
+                                candidate =>
+                                    PASSIVE_STOCK_ACTIVATION_DAYS +
+                                    candidate.days
+                        });
+
+                    const bestEltFundingPlan =
+                        eltFundingResults[0] || null;
+
+                    liveEltFundingReview = {
+                        plan: liveEltPlan,
+                        requirement: eltFundingRequirement,
+                        candidates: eltFundingCandidates,
+                        results: eltFundingResults,
+                        best: bestEltFundingPlan,
+
+                        economics:
+                            bestEltFundingPlan
+                                ? evaluateEltChurnEconomics({
+                                    eltSavings:
+                                        liveEltPlan.eltSavings,
+
+                                    churnCost:
+                                        bestEltFundingPlan.totalChurnCost
+                                })
+                                : null
+                    };
+                }
+            }
+
+            console.log(
+                'The Brain — ELT Live Funding Review',
+                liveEltFundingReview
+            );
+            let eltDecisionWhy = '';
+
+            if (liveEltPlan.eltSavings > 0) {
+                const plannedUpgradeText =
+                    liveEltPlan.selectedUpgrades.length
+                        ? liveEltPlan.selectedUpgrades
+                            .map(upgrade => upgrade.label)
+                            .join('; ')
+                        : 'None';
+
+                const eltRequiredShares = STOCKS.ELT.required;
+                const ownsCompleteEltBlock =
+                    eltSharesHeld >= eltRequiredShares;
+
+                if (ownsCompleteEltBlock) {
+                    eltDecisionWhy = `
+            <details>
+                <summary>ELT — Why? (read-only decision review)</summary>
+                <div>
+                    <b>PLANNED UPGRADES DETECTED</b><br>
+                    Property: ${liveEltPlan.propertyLabel}<br>
+                    Planned upgrades: ${plannedUpgradeText}<br>
+                    Planned upgrade spend:
+                    <b>${money(liveEltPlan.upgradeCost)}</b><br>
+                    ELT savings:
+                    <b>${money(liveEltPlan.eltSavings)}</b><br><br>
+
+                    A complete ELT block is already held, so no
+                    acquisition churn is required.<br>
+                    Confirm Torn shows the ELT benefit as active
+                    before purchasing the upgrades.<br><br>
+
+                    ELT review is advisory only.
+                </div>
+            </details>
+        `;
+                } else if (!liveEltFundingReview) {
+                    eltDecisionWhy = `
+            <details>
+                <summary>ELT — Why? (read-only decision review)</summary>
+                <div>
+                    <b>REVIEW UNAVAILABLE</b><br>
+                    Property: ${liveEltPlan.propertyLabel}<br>
+                    Planned upgrades: ${plannedUpgradeText}<br>
+                    Planned upgrade spend:
+                    <b>${money(liveEltPlan.upgradeCost)}</b><br>
+                    ELT savings:
+                    <b>${money(liveEltPlan.eltSavings)}</b><br><br>
+
+                    The Brain could not complete a verified ELT
+                    acquisition review from the available evidence.<br>
+                    No ELT recommendation was produced.
+                </div>
+            </details>
+        `;
+                } else if (!liveEltFundingReview.best) {
+                    eltDecisionWhy = `
+            <details>
+                <summary>ELT — Why? (read-only decision review)</summary>
+                <div>
+                    <b>NO RESTORABLE FUNDING PLAN</b><br>
+                    Property: ${liveEltPlan.propertyLabel}<br>
+                    Planned upgrades: ${plannedUpgradeText}<br>
+                    Planned upgrade spend:
+                    <b>${money(liveEltPlan.upgradeCost)}</b><br>
+                    ELT savings:
+                    <b>${money(liveEltPlan.eltSavings)}</b><br>
+                    ELT shares needed:
+                    <b>${liveEltFundingReview.requirement.sharesNeeded.toLocaleString('en-US')}</b><br>
+                    Approximate acquisition cost:
+                    <b>${money(liveEltFundingReview.requirement.purchaseCost)}</b><br><br>
+
+                    The Brain found no verified funding combination
+                    that can acquire ELT and later restore the
+                    temporarily sold holdings.<br>
+                    Ordinary portfolio recommendations are unchanged.
+                </div>
+            </details>
+        `;
+                } else {
+                    const best =
+                        liveEltFundingReview.best;
+
+                    const economics =
+                        liveEltFundingReview.economics;
+
+                    const fundingText =
+                        best.picked.length
+                            ? best.picked
+                                .map(entry =>
+                                    `${entry.shares.toLocaleString('en-US')} ${entry.symbol}`
+                                )
+                                .join('; ')
+                            : 'Available deployable cash';
+
+                    const favorable =
+                        economics?.favorable === true;
+
+                    const netAdvantage =
+                        economics?.netAdvantage ?? best.net;
+
+                    eltDecisionWhy = `
+            <details>
+                <summary>ELT — Why? (read-only decision review)</summary>
+                <div>
+                    <b>${favorable
+                            ? 'FAVORABLE — ELT SAVINGS EXCEED CHURN COST'
+                            : 'NOT FAVORABLE — CHURN COST EXCEEDS ELT SAVINGS'
+                        }</b><br>
+
+                    Property: ${liveEltPlan.propertyLabel}<br>
+                    Planned upgrades: ${plannedUpgradeText}<br>
+                    Planned upgrade spend:
+                    <b>${money(liveEltPlan.upgradeCost)}</b><br>
+                    ELT savings:
+                    <b>${money(liveEltPlan.eltSavings)}</b><br><br>
+
+                    Temporary funding:
+                    <b>${fundingText}</b><br>
+
+                    Lost stock benefits:
+                    <b>${money(best.lostBenefits)}</b><br>
+
+                    Transaction fees:
+                    <b>${money(best.fees)}</b><br>
+
+                    Total churn cost:
+                    <b>${money(best.totalChurnCost)}</b><br>
+
+                    Modeled ${netAdvantage >= 0 ? 'advantage' : 'disadvantage'}:
+                    <b>${netAdvantage >= 0 ? '+' : '-'}${money(Math.abs(netAdvantage))}</b><br><br>
+
+                    ${favorable
+                            ? 'Temporary ELT ownership is economically favorable for this planned upgrade package.'
+                            : 'Temporary ELT ownership is not economically favorable for this planned upgrade package.'
+                        }<br>
+
+                    ELT review is advisory only.
+                    Ordinary portfolio recommendations are unchanged.
+                </div>
+            </details>
+        `;
+                }
+            }
+
+            const liveEltBuyAuthorized =
+                liveEltFundingReview?.best &&
+                liveEltFundingReview?.economics?.favorable === true &&
+                Number.isFinite(liveEltFundingReview.best.net) &&
+                liveEltFundingReview.best.net > 0 &&
+                liveEltFundingReview.requirement?.sharesNeeded > 0;
+
+            if (liveEltBuyAuthorized) {
+                const funding =
+                    liveEltFundingReview.best.picked || [];
+
+                const fundingText =
+                    funding.length
+                        ? funding
+                            .map(entry =>
+                                `${entry.shares.toLocaleString('en-US')} ${entry.symbol}`
+                            )
+                            .join('; ')
+                        : '';
+
+                brainDecision.state =
+                    funding.length
+                        ? BrainState.CHURN_RECOMMENDATION
+                        : BrainState.BUY_RECOMMENDATION;
+
+                brainDecision.action =
+                    funding.length
+                        ? 'CHURN'
+                        : 'BUY';
+
+                brainDecision.target = 'ELT';
+
+                brainDecision.title =
+                    funding.length
+                        ? 'Churn into ELT'
+                        : 'Buy ELT';
+
+                brainDecision.display =
+                    brainDecision.title;
+
+                brainDecision.summary =
+                    `Your planned property upgrades make temporary ELT ownership economically favorable.`;
+
+                advisorWidget = `
+        <div>
+            ${fundingText
+                        ? `Temporarily sell <b>${fundingText}</b><br>`
+                        : ''}
+            Buy <b>${liveEltFundingReview.requirement.sharesNeeded.toLocaleString('en-US')} ELT</b>
+            for approximately
+            <b>${money(liveEltFundingReview.requirement.purchaseCost)}</b>.
+        </div>
+
+        <details>
+            <summary>Why?</summary>
+            <div>
+                Planned upgrade savings:
+                <b>${money(liveEltPlan.eltSavings)}</b><br>
+
+                Lost stock benefits:
+                <b>${money(liveEltFundingReview.best.lostBenefits)}</b><br>
+
+                Transaction fees:
+                <b>${money(liveEltFundingReview.best.fees)}</b><br>
+
+                Total churn cost:
+                <b>${money(liveEltFundingReview.best.totalChurnCost)}</b><br>
+
+                Modeled net advantage:
+                <b>+${money(liveEltFundingReview.economics.netAdvantage)}</b>.
+            </div>
+        </details>
+    `;
+            }
             // TCI shares participate in *explanations* only. No mutation of the
             // optimizer's strategic limits or its BUY / SELL calculations.
             const tciSharesHeld = Number(owned.TCI || 0);
@@ -3301,18 +3718,22 @@ Current portfolio income:
                     : answer === 'no'
                         ? 'TCI was not active when this term began; its value is hypothetical for a future comparable term.'
                         : 'TCI activation at the start of this term is unknown; dollar benefit cannot be safely estimated.';
-                const tciWindowState = tciWindowDecision(daysLeft, ownsBlock);
+                const tciWindowState = tciWindowDecision(
+                    daysLeft,
+                    ownsBlock
+                );
                 let tciFundingReview = null;
                 if (
                     !ownsBlock &&
                     tciWindowState === 'EVALUATE' &&
                     termBonus !== null
                 ) {
-                    const fundingCandidates = evaluateTemporaryBenefitFunding({
-                        owned,
-                        byAcronym,
-                        v2BonusBySymbol
-                    });
+                    const fundingCandidates =
+                        buildTemporaryBenefitFundingCandidates({
+                            owned,
+                            byAcronym,
+                            v2BonusBySymbol
+                        });
 
                     const tciSharesNeeded =
                         Math.max(0, required - tciSharesHeld);
@@ -3395,7 +3816,7 @@ Current portfolio income:
                             <b>${decision}</b><br>
                             ${ownsBlock ? `Held: ${tciSharesHeld.toLocaleString('en-US')} shares; complete block value: ${money(blockValue)}; potential block sale proceeds after 0.1% fee: ${money(blockValue * (1 - STOCK_SALE_FEE_RATE))}.<br>`
                         : `TCI not held as a complete block; cost to buy: ${money(blockValue)}.<br>`}
-                            Bank maturity: ${daysLeft} day(s); acquisition churn only inside the 8-day window, with at least 7 days for activation.<br>
+                            Bank maturity: ${daysLeft} day(s);acquisition churn only inside the 8-day window, with at least 7 days for activation.<br>
                             ${lockedText}<br>
                             ${termBonus === null ? 'Comparable term bonus: unknown' : `Comparable term bonus: ${money(termBonus)}; gross annual equivalent: ${money(annualBonus)}; block ROI: ${pct(annualRoi)}`}<br>
                             Best measurable non-TCI opportunity: ${replacementText}. ${comparison}<br>
@@ -3481,7 +3902,9 @@ Current portfolio income:
             let html = `
     ${advisorWidget}
     ${tciDecisionWhy}
+    ${eltDecisionWhy}
     ${strategicTargetWidget}
+    ${strategicOpportunityCostWidget}
     ${firstScanNoticeHtml(owned)}
     <details>
         <summary>Evidence & diagnostics</summary>
