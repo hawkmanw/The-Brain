@@ -159,6 +159,7 @@
     const TCI_BANK_ACTIVE_STORAGE = 'wes_brain_tci_bank_active_at_start_v613';
     const ELT_PROPERTY_STORAGE = 'wes_brain_elt_property_v640';
     const ELT_UPGRADES_STORAGE = 'wes_brain_elt_upgrades_v640';
+    const PASSIVE_STOCK_ACTIVATION_DAYS = 7;
     // Torn charges a 0.1% fee on the total value of shares sold.
     const STOCK_SALE_FEE_RATE = 0.001;
     // Pure owned-TCI comparison shared by live Why? and offline diagnostics.
@@ -542,7 +543,6 @@
         return { annualIncome: unavailable.length ? null : total, unavailable };
     }
     // Named phases are intentionally separate from bank-sale authorization.
-    const TciChurnPhase = Object.freeze({ IN: 'CHURN_IN', OUT: 'CHURN_OUT' });
     // Complete-portfolio TCI sale scenario. It uses the same stable optimizer as
     // ordinary recommendations, rather than selecting a single high-ROI block.
 
@@ -838,6 +838,88 @@
         };
     }
 
+    function evaluateEltChurnEconomics({
+        eltSavings,
+        churnCost
+    }) {
+        if (
+            !Number.isFinite(eltSavings) ||
+            eltSavings < 0 ||
+            !Number.isFinite(churnCost) ||
+            churnCost < 0
+        ) {
+            return null;
+        }
+
+        const netAdvantage = eltSavings - churnCost;
+
+        return {
+            eltSavings,
+            churnCost,
+            netAdvantage,
+            favorable: netAdvantage > 0
+        };
+    }
+
+    function calculateEltFundingRequirement({
+        ownedShares,
+        sharePrice,
+        liquidCash
+    }) {
+        const requiredShares = STOCKS.ELT.required;
+
+        if (
+            !Number.isFinite(ownedShares) ||
+            ownedShares < 0 ||
+            !Number.isFinite(sharePrice) ||
+            sharePrice <= 0 ||
+            !Number.isFinite(liquidCash) ||
+            liquidCash < 0
+        ) {
+            return null;
+        }
+
+        const sharesNeeded = Math.max(
+            0,
+            requiredShares - ownedShares
+        );
+
+        const purchaseCost =
+            sharesNeeded * sharePrice;
+
+        const capitalShortfall = Math.max(
+            0,
+            purchaseCost - liquidCash
+        );
+
+        return {
+            requiredShares,
+            ownedShares,
+            sharesNeeded,
+            sharePrice,
+            purchaseCost,
+            liquidCash,
+            capitalShortfall
+        };
+    }
+
+    function updateEltSummary(propertyKey, selectedUpgradeIds = []) {
+        const summary = document.getElementById('wes-elt-summary');
+
+        if (!summary) return;
+
+        const plan = calculateEltUpgradePlan(
+            propertyKey,
+            selectedUpgradeIds
+        );
+
+        summary.innerHTML = `
+        <br>
+        <div><b>Planned upgrade spend:</b> ${money(plan.upgradeCost)}</div>
+        <div><b>ELT savings:</b> ${money(plan.eltSavings)}</div>
+    `;
+    }
+
     function getEltUpgradeSettings() {
         const propertyKey =
             localStorage.getItem(ELT_PROPERTY_STORAGE) || 'PI';
@@ -897,22 +979,119 @@
 
         const selected = new Set(selectedUpgradeIds);
 
-        return Object.entries(property.upgrades)
-            .map(([id, upgrade]) => `
+        const groups = {
+            interior: [],
+            pool: [],
+            vault: [],
+            other: []
+        };
+
+        for (const [id, upgrade] of Object.entries(property.upgrades)) {
+            if (id.startsWith('interior')) {
+                groups.interior.push([id, upgrade]);
+            } else if (id.startsWith('pool')) {
+                groups.pool.push([id, upgrade]);
+            } else if (id.startsWith('vault')) {
+                groups.vault.push([id, upgrade]);
+            } else {
+                groups.other.push([id, upgrade]);
+            }
+        }
+
+        const buildRadioGroup = (title, groupName, entries) => `
+        <div>
+            <b>${title}</b><br>
+
             <label>
-                <input
-                    type="checkbox"
-                    class="wes-elt-upgrade"
-                    data-upgrade-id="${id}"
-                    ${selected.has(id) ? 'checked' : ''}
-                >
-                <span>
-                    ${upgrade.label}
-                    — ${money(upgrade.cost)}
-                </span>
-            </label>
-        `)
-            .join('');
+    <input
+        type="radio"
+        name="wes-elt-${groupName}"
+        class="wes-elt-upgrade"
+        data-upgrade-id=""
+        data-elt-group="${groupName}"
+        ${entries.every(([id]) => !selected.has(id)) ? 'checked' : ''}
+    >
+    None
+</label><br>
+
+${entries.map(([id, upgrade]) => `
+    <label>
+        <input
+            type="radio"
+            name="wes-elt-${groupName}"
+            class="wes-elt-upgrade"
+            data-upgrade-id="${id}"
+            data-elt-group="${groupName}"
+            ${selected.has(id) ? 'checked' : ''}
+        >
+        ${upgrade.label} — ${money(upgrade.cost)}
+    </label><br>
+`).join('')}
+
+<div
+    data-elt-warning="${groupName}"
+    style="display:none;"
+>
+    <b>Heads up:</b> Lower-tier upgrades do not reduce the cost of a later higher-tier upgrade. Upgrading again later requires paying the full higher-tier price.
+</div>
+        </div>
+    `;
+
+        const buildCheckboxGroup = (title, entries) => `
+        <div>
+            <b>${title}</b><br>
+
+            ${entries.map(([id, upgrade]) => `
+                <label>
+                    <input
+                        type="checkbox"
+                        class="wes-elt-upgrade"
+                        data-upgrade-id="${id}"
+                        ${selected.has(id) ? 'checked' : ''}
+                    >
+                    ${upgrade.label} — ${money(upgrade.cost)}
+                </label><br>
+            `).join('')}
+        </div>
+    `;
+
+        return `
+        <br>
+        ${buildRadioGroup('Interior', 'interior', groups.interior)}
+        <br>
+        ${buildRadioGroup('Pool', 'pool', groups.pool)}
+        <br>
+        ${buildRadioGroup('Vault', 'vault', groups.vault)}
+        <br>
+        ${buildCheckboxGroup('Other Upgrades', groups.other)}
+    `;
+    }
+    function updateEltUpgradeAdvisories(container) {
+        const lowerTierUpgrades = new Set([
+            'interiorSufficient',
+            'poolSmall',
+            'poolMedium',
+            'vaultSmall',
+            'vaultMedium',
+            'vaultLarge'
+        ]);
+
+        for (const groupName of ['interior', 'pool', 'vault']) {
+            const selected = container.querySelector(
+                `input[data-elt-group="${groupName}"]:checked`
+            );
+
+            const warning = container.querySelector(
+                `[data-elt-warning="${groupName}"]`
+            );
+
+            if (!warning) continue;
+
+            warning.style.display =
+                selected && lowerTierUpgrades.has(selected.dataset.upgradeId)
+                    ? ''
+                    : 'none';
+        }
     }
     function parseCompactNumber(value) {
         const text = String(value)
@@ -3588,6 +3767,7 @@ ${createBrainHeader()}
         <option value="CASTLE">Castle</option>
     </select>
     <div id="wes-elt-upgrade-controls"></div>
+    <div id="wes-elt-summary"></div>
 </div>
 
 <br>
@@ -3684,6 +3864,40 @@ ${createBrainHeader()}
         const eltSettings = getEltUpgradeSettings();
         const eltPropertySelect =
             document.getElementById('wes-elt-property');
+        const eltUpgradeControls = document.getElementById('wes-elt-upgrade-controls');
+
+        if (eltUpgradeControls) {
+            eltUpgradeControls.innerHTML = buildEltUpgradeControls(
+                eltSettings.propertyKey,
+                eltSettings.selectedUpgradeIds
+            );
+
+            updateEltUpgradeAdvisories(eltUpgradeControls);
+            updateEltSummary(
+                eltSettings.propertyKey,
+                eltSettings.selectedUpgradeIds
+            );
+
+            eltUpgradeControls.addEventListener('change', () => {
+                updateEltUpgradeAdvisories(eltUpgradeControls);
+
+                const selectedUpgradeIds = [
+                    ...eltUpgradeControls.querySelectorAll('.wes-elt-upgrade:checked')
+                ]
+                    .map(input => input.dataset.upgradeId)
+                    .filter(Boolean);
+
+                saveEltUpgradeSettings(
+                    eltPropertySelect.value,
+                    selectedUpgradeIds
+                );
+
+                updateEltSummary(
+                    eltPropertySelect.value,
+                    selectedUpgradeIds
+                );
+            });
+        }
 
         if (eltPropertySelect) {
             eltPropertySelect.value = eltSettings.propertyKey;
@@ -3693,6 +3907,19 @@ ${createBrainHeader()}
                     eltPropertySelect.value,
                     []
                 );
+
+                if (eltUpgradeControls) {
+                    eltUpgradeControls.innerHTML = buildEltUpgradeControls(
+                        eltPropertySelect.value,
+                        []
+                    );
+
+                    updateEltUpgradeAdvisories(eltUpgradeControls);
+                    updateEltSummary(
+                        eltPropertySelect.value,
+                        []
+                    );
+                }
             });
         }
 
