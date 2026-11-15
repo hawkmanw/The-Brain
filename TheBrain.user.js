@@ -1280,14 +1280,15 @@ ${entries.map(([id, upgrade]) => `
             .toLowerCase()
             .replace(/,/g, '');
 
-        const match = text.match(/^(-?\d+(?:\.\d+)?)\s*([kmb])?$/);
+        const match = text.match(/^(-?\d+(?:\.\d+)?)\s*([kmbt])?$/);
 
         if (!match) return NaN;
 
         const multiplier = {
             k: 1e3,
             m: 1e6,
-            b: 1e9
+            b: 1e9,
+            t: 1e12
         }[match[2]] || 1;
 
         return Number(match[1]) * multiplier;
@@ -3660,6 +3661,15 @@ Current portfolio income:
             </div>
         </details>
     `;
+                eltDecisionWhy = eltDecisionWhy
+                    .replace(
+                        'ELT — Why? (read-only decision review)',
+                        'ELT — Why?'
+                    )
+                    .replace(
+                        /ELT review is advisory only\.\s*Ordinary portfolio recommendations are unchanged\./g,
+                        'ELT is recommended for this planned upgrade package.'
+                    )
             }
             // TCI shares participate in *explanations* only. No mutation of the
             // optimizer's strategic limits or its BUY / SELL calculations.
@@ -5557,17 +5567,25 @@ ${createBrainHeader()}
                 return;
             }
 
-            // Torn-style shorthand: expand immediately when K, M or B is entered.
-            if (/[kmb]$/i.test(raw)) {
+            // Torn-style shorthand: expand immediately when K, M, B or T is entered.
+            if (/[kmbt]$/i.test(raw)) {
                 const parsed = parseCompactNumber(raw);
 
                 if (Number.isFinite(parsed)) {
-                    cashInput.value = Math.round(parsed).toLocaleString('en-US');
+                    cashInput.value =
+                        Math.round(parsed).toLocaleString('en-US');
                     return;
                 }
             }
 
-            // Allow an unfinished number, including a space before the suffix.
+            // Plain whole numbers receive thousands separators while typing.
+            if (/^\d+$/.test(raw)) {
+                cashInput.value =
+                    Number(raw).toLocaleString('en-US');
+                return;
+            }
+
+            // Preserve unfinished decimal shorthand such as 1.5 before typing B.
             if (/^\d*\.?\d*\s*$/i.test(raw)) {
                 cashInput.value = raw;
             }
