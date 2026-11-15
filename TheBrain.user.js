@@ -2081,8 +2081,8 @@
 
     function card(title, body, accent) {
         return `
-      <div style="margin:8px 0;padding:10px;border-radius:10px;border:1px solid ${accent || '#555'};background:#171717;">
-        <div style="font-weight:bold;font-size:14px;margin-bottom:6px;">${title}</div>
+      <div>
+        <div>${title}</div>
         ${body}
       </div>
     `;
@@ -2100,7 +2100,7 @@
         if (!headerContent) return;
 
         headerContent.innerHTML = `
-<div style="font-weight:bold;color:${color};line-height:1.1;">
+<div style="color:${color};">
     ${'\u{1F9E0}'} ${title}
 </div>`;
     }
@@ -2128,15 +2128,15 @@
         const rows = THINKING_STAGES.map((stage, index) => {
             const symbol = index < activeThinkingStage ? '✓' : index === activeThinkingStage ? '⟳' : '○';
             const tone = index < activeThinkingStage ? '#9cbe64' : index === activeThinkingStage ? '#6fd3ff' : '#777';
-            return `<div style="color:${tone};margin:3px 0;">${symbol} ${stage}</div>`;
+            return `<div>${symbol} ${stage}</div>`;
         }).join('');
 
         out(`
-            <div style="font-size:15px;color:#d8d8d8;line-height:1.5;">
+            <div>
                 ${message}
             </div>
-            <div style="margin-top:9px;line-height:1.45;">${rows}</div>
-            <div style="margin-top:8px;color:#888;">
+            <div>${rows}</div>
+            <div>
                 The Brain is gathering evidence before it speaks.
             </div>
         `);
@@ -2156,13 +2156,11 @@
         button.textContent = labels[state] || labels.idle;
         button.disabled = state === 'thinking';
         button.setAttribute('aria-busy', state === 'thinking' ? 'true' : 'false');
-        button.style.opacity = state === 'thinking' ? '0.65' : '1';
-        button.style.cursor = state === 'thinking' ? 'wait' : 'pointer';
     }
 
     function retryButtonHtml(label = 'Retry analysis') {
         return `
-            <button id="wes-stock-retry" style="margin-top:12px;">
+            <button id="wes-stock-retry">
                 ${label}
             </button>
         `;
@@ -2196,25 +2194,25 @@
         ).values()].sort((a, b) => a.acronym.localeCompare(b.acronym));
 
         const rows = unique.map(entry => `
-            <div style="margin-top:7px;">
+            <div>
                 <b>${entry.acronym}</b> — ${entry.reward}<br>
-                <small style="color:#aaa;">${entry.reason}</small>
+                <small>${entry.reason}</small>
             </div>
         `).join('');
 
         setBrainHeader('Accurate recommendation unavailable', '#ff7777');
         out(`
-            <div style="font-size:15px;color:#d8d8d8;line-height:1.5;margin:6px 0 10px 0;">
+            <div>
                 The Brain cannot truthfully determine the best action because current
                 values are unavailable for one or more market-valued rewards.
             </div>
             <details open>
                 <summary>Unavailable evidence</summary>
-                <div style="margin-top:6px;">
+                <div>
                     ${rows}
                 </div>
             </details>
-            <div style="margin-top:10px;color:#ffb3b3;">
+            <div>
                 No fallback prices were used. No buy, save, hold, or rebalance
                 recommendation was produced.
             </div>
@@ -2632,13 +2630,8 @@
                 const targetMetadata = getStockMetadata(strategicTarget);
 
                 strategicTargetWidget = `
-        <div style="
-            margin-top:10px;
-            padding:10px;
-            border:1px solid rgba(128,128,128,.35);
-            border-radius:6px;
-        ">
-            <div style="font-weight:700;margin-bottom:6px;">
+        <div>
+            <div>
                 Strategic Target — ${strategicTarget}
             </div>
 
@@ -2717,17 +2710,12 @@
 
                 advisorWidget = `
         <div>
-            <div style="
-                font-size:15px;
-                color:#d8d8d8;
-                line-height:1.5;
-                margin:6px 0 10px 0;
-            ">
+            <div>
                 Sell <b>${stableSellText}</b><br>
                 Buy <b>${stableBuyText}</b>
             </div>
 
-            <details style="margin-top:6px;">
+            <details>
                 <summary>Why?</summary>
 
                 <div>
@@ -2763,12 +2751,7 @@ Annual improvement:
 
                 advisorWidget = `
         <div>
-            <div style="
-                font-size:15px;
-                color:#d8d8d8;
-                line-height:1.5;
-                margin:6px 0 10px 0;
-            ">
+            <div>
                 Buy <b>${stableBuyText}</b>
             </div>
 
@@ -2920,13 +2903,13 @@ Current portfolio income:
             ).join('');
             const pointsEvidence = rewardValueReport.evidence?.PTS;
             const pointsEvidenceHtml = pointsEvidence
-                ? `<div style="margin-top:8px;">
+                ? `<div>
                     <b>PTS valuation</b><br>
                     ✓ ${pointsEvidence.listingCount.toLocaleString()} returned listings analyzed<br>
                     ✓ ${Math.round(pointsEvidence.totalPoints).toLocaleString()} points represented<br>
                     ✓ Observed weighted price: ${money(pointsEvidence.pricePerPoint)} per point<br>
                     ✓ 100-point reward value: ${money(pointsEvidence.price)}<br>
-                    <small style="color:#aaa;">Range observed: ${money(pointsEvidence.lowestPrice)}–${money(pointsEvidence.highestPrice)} per point. This describes the listings returned by Torn, not the entire historical market.</small>
+                    <small>Range observed: ${money(pointsEvidence.lowestPrice)}–${money(pointsEvidence.highestPrice)} per point. This describes the listings returned by Torn, not the entire historical market.</small>
                 </div>`
                 : '';
 
@@ -3075,9 +3058,9 @@ Current portfolio income:
                         ? 'A higher-ROI candidate exists, but a financed replacement purchase, timing and benefits forfeited have NOT been verified.'
                         : 'No higher-ROI candidate established by the current opportunity list; this is not proof that keeping TCI is optimal.';
                 tciDecisionWhy = `
-                    <details style="margin-top:9px;">
+                    <details>
                         <summary>TCI — Why? (read-only decision review)</summary>
-                        <div style="margin-top:6px;line-height:1.5;">
+                        <div>
                             <b>${decision}</b><br>
                             ${ownsBlock ? `Held: ${tciSharesHeld.toLocaleString('en-US')} shares; complete block value: ${money(blockValue)}; potential block sale proceeds after 0.1% fee: ${money(blockValue * (1 - STOCK_SALE_FEE_RATE))}.<br>`
                         : `TCI not held as a complete block; cost to buy: ${money(blockValue)}.<br>`}
@@ -3096,7 +3079,7 @@ Current portfolio income:
                         </div>
                     </details>`;
             } else {
-                tciDecisionWhy = `<details style="margin-top:9px;"><summary>TCI — Why? (read-only decision review)</summary><div>${tciBankError || 'Live TCI price or banking evidence unavailable.'} No TCI trade recommendation; existing optimizer unaffected.</div></details>`;
+                tciDecisionWhy = `<details><summary>TCI — Why? (read-only decision review)</summary><div>${tciBankError || 'Live TCI price or banking evidence unavailable.'} No TCI trade recommendation; existing optimizer unaffected.</div></details>`;
             }
             if (liveTciBuyPlan) {
                 const fundingText = liveTciBuyPlan.funding.length
@@ -3121,14 +3104,14 @@ Current portfolio income:
                     : 'Buy TCI';
 
                 advisorWidget = `
-        <div style="font-size:15px;color:#d8d8d8;line-height:1.5;margin:6px 0 10px 0;">
+        <div>
             ${fundingText
                         ? `Temporarily sell <b>${fundingText}</b><br>`
                         : ''}
             Buy <b>${liveTciBuyPlan.sharesToBuy.toLocaleString('en-US')} TCI</b>
             for approximately <b>${money(liveTciBuyPlan.cost)}</b>.
         </div>
-        <details style="margin-top:6px;">
+        <details>
             <summary>Why?</summary>
             <div>
                 The bank note is inside the 8–7 day TCI acquisition window.<br>
@@ -3149,9 +3132,9 @@ Current portfolio income:
                 brainDecision.action = 'REBALANCE';
                 brainDecision.target = formatAcronymList(tx.buys.map(x => x.acronym));
                 brainDecision.title = `Rebalance ${brainDecision.target}`;
-                advisorWidget = `<div style="font-size:15px;color:#d8d8d8;line-height:1.5;margin:6px 0 10px 0;">
+                advisorWidget = `<div>
                     Sell <b>${sellText}</b><br>Buy <b>${buyText}</b></div>
-                    <details style="margin-top:6px;"><summary>Why?</summary><div>
+                    <details><summary>Why?</summary><div>
                     Full-portfolio model favors selling TCI by <b>${money(liveTciReview.improvement)}</b> annualized
                     after accounting for TCI's bank-interest value and sale fees.<br>
                     Net TCI sale proceeds: ${money(liveTciReview.net)}.<br>
@@ -3169,9 +3152,9 @@ Current portfolio income:
     ${tciDecisionWhy}
     ${strategicTargetWidget}
     ${firstScanNoticeHtml(owned)}
-    <details style="margin-top:10px;">
+    <details>
         <summary>Evidence & diagnostics</summary>
-        <div style="margin-top:7px;line-height:1.5;">
+        <div>
             <div><b>Source diagnostics</b></div>
             ${diagnosticsHtml}
             ${pointsEvidenceHtml}
@@ -3200,7 +3183,7 @@ Current portfolio income:
                        Best buy ROI: <b>${shopping.buys.length ? pct(shopping.buys[0].roi) : '-'}</b><br>
                        Completed blocks checked: <b>${completedBlocks.length}</b><br><br>
 
-                       <small style="color:#aaa;">
+                       <small>
                          Only recommendations exceeding the annual improvement threshold are considered.
                        </small>
                      `, rebalanceIdeas.length ? '#ff9800' : '#ffd54a')}
@@ -3233,7 +3216,7 @@ Current portfolio income:
 
 
 
-                             <div style="margin-top:10px;font-weight:bold;">Top Next Buys</div>
+                             <div>Top Next Buys</div>
                            `;
 
 
@@ -3278,11 +3261,7 @@ Current portfolio income:
 
             if (headerContent) {
                 headerContent.innerHTML = `
-<div style="
-    font-weight:bold;
-    color:${adviceColor};
-    line-height:1.1;
-">
+<div style="color:${adviceColor};">
     ${'\u{1F9E0}'} ${brainDecision.title}
 </div>
 `;
@@ -3298,10 +3277,10 @@ Current portfolio income:
                 '#ff7777'
             );
             out(`
-                <div style="font-size:15px;color:#d8d8d8;line-height:1.5;">
+                <div>
                     ${describeAnalysisError(error)}
                 </div>
-                <div style="margin-top:10px;color:#ffb3b3;">
+                <div>
                     No fallback prices were used. No recommendation was produced.
                 </div>
                 ${retryButtonHtml()}
@@ -3330,7 +3309,7 @@ Current portfolio income:
 
     function renderApiKeyRequired() {
         out(`
-            <div style="line-height:1.5;">
+            <div>
                 <b>Welcome to The Brain.</b><br>
                 An API key is required before I can analyze your portfolio.<br>
                 Enter your API key in ⚙ Settings.
@@ -3340,10 +3319,13 @@ Current portfolio income:
 
     function renderReadyToAnalyze() {
         out(`
-            <div style="line-height:1.5;">
-                <b>Welcome to The Brain.</b><br>
-                I'll begin by analyzing your current portfolio and building your investment profile.
-            </div>
+           <div>
+    <b>Welcome to The Brain.</b>
+    <br><br>
+    Please press ANALYZE PORTFOLIO. The Brain
+    will read your portfolio and market data, then
+    recommend best next move.
+</div>
         `);
     }
 
@@ -3366,7 +3348,7 @@ Current portfolio income:
         if (!hasCandidates || localStorage.getItem(FIRST_SCAN_NOTICE_STORAGE) === 'shown') return '';
         localStorage.setItem(FIRST_SCAN_NOTICE_STORAGE, 'shown');
         return `
-            <div style="margin-top:10px;padding:8px;border-left:3px solid #6fd3ff;line-height:1.45;">
+            <div>
                 <b>Analysis complete.</b><br>
                 Strategic-benefit holdings detected.<br>
                 Review <b>Strategic Sale Candidates</b> in ⚙ Settings before acting on recommendations.
@@ -3413,7 +3395,6 @@ Current portfolio income:
 
         box.id = 'wes-stock-roi-box';
         box.className = 'sortable-box';
-        box.style.margin = '10px 0';
 
         return box;
     }
@@ -3424,35 +3405,32 @@ Current portfolio income:
         const style = document.createElement('style');
         style.id = 'brain-responsive-styles';
         style.textContent = `
-            /* The Brain — native Torn typography and responsive composition. */
-            #wes-stock-roi-box,
-            #wes-stock-roi-box button,
-            #wes-stock-roi-box input,
-            #wes-stock-roi-box select {
-                font-family: inherit !important;
-            }
+    /* Operation Chameleon: Torn owns appearance; Brain
+       keeps only layout needed for composition. */
 
-            #brain-header-content {
-                letter-spacing: 0 !important;
-                text-transform: none !important;
-            }
+    #wes-stock-run,
+#brain-settings-button {
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+    cursor: pointer !important;
+}
 
-            #wes-stock-run,
-            #brain-settings-button {
-                border: 0 !important;
-                background: transparent !important;
-                box-shadow: none !important;
-                text-shadow: none !important;
-            }
+#wes-stock-run {
+    font-size: 14px !important;
+    font-weight: 400 !important;
+}
 
-            #wes-stock-run {
-                font-size: 14px !important;
-                font-weight: 400 !important;
-            }
+#brain-settings-button {
+    font-size: 18px !important;
+}
 
-            #brain-settings-button {
-                font-size: 18px !important;
-            }
+#wes-stock-output,
+#brain-settings-panel {
+    font-size: 1.1em;
+}
+
 #brain-header {
     height: auto !important;
     min-height: 34px !important;
@@ -3473,165 +3451,49 @@ Current portfolio income:
 #brain-header > div {
     flex-shrink: 0;
 }
-            @media (max-width: 600px) and (orientation: portrait) {
-                #wes-stock-roi-box {
-                    width: 100%;
-                    box-sizing: border-box;
-                }
 
+            @media (max-width: 600px) and (orientation: portrait) {
                 #brain-header {
                     display: grid !important;
                     grid-template-columns: minmax(0, 1fr) !important;
                     grid-template-rows: auto auto !important;
-                    align-items: center !important;
-                    gap: 4px !important;
-                    height: auto !important;
-                    min-height: 0 !important;
-                    padding: 8px 10px !important;
-                    box-sizing: border-box;
                 }
 
                 #brain-header-content {
                     grid-column: 1 !important;
                     grid-row: 1 !important;
-                    position: static !important;
-                    inset: auto !important;
-                    float: none !important;
-                    display: block !important;
-                    width: auto !important;
-                    max-width: 100% !important;
                     min-width: 0 !important;
-                    height: auto !important;
-                    margin: 0 !important;
-                    padding: 0 !important;
-                    transform: none !important;
-                    font-size: 20px !important;
-                    line-height: 1.15 !important;
-                    font-family: inherit !important;
-                    font-weight: 700 !important;
-                    white-space: nowrap !important;
-                    overflow: visible !important;
-                    overflow-wrap: normal !important;
-                    word-break: keep-all !important;
                 }
 
                 #brain-header > div {
                     grid-column: 1 !important;
                     grid-row: 2 !important;
                     display: flex !important;
-                    width: 100% !important;
-                    align-items: center !important;
                     justify-content: flex-end !important;
-                    gap: 5px !important;
-                    white-space: nowrap;
-                    box-sizing: border-box;
-                }
-
-                #wes-stock-run,
-                #brain-settings-button {
-                    min-height: 38px;
-                    box-sizing: border-box;
-                    white-space: nowrap;
-                }
-
-                #wes-stock-run {
-                    font-size: 14px !important;
-                    line-height: 1.2 !important;
-                    font-family: inherit !important;
-                    font-weight: 400 !important;
-                    padding-left: 7px !important;
-                    padding-right: 7px !important;
-                }
-
-                #brain-settings-button {
-                    width: 34px;
-                    flex: 0 0 34px;
-                    min-height: 34px;
-                    font-size: 18px !important;
-                    line-height: 1 !important;
-                    padding-left: 3px !important;
-                    padding-right: 3px !important;
-                }
-
-                #wes-stock-output {
-                    padding: 8px 10px !important;
-                    font-size: 14px !important;
-                    line-height: 1.45;
-                    font-family: inherit !important;
-                }
-
-                #brain-settings-panel {
-                    padding: 0 10px 10px;
-                    box-sizing: border-box;
-                    line-height: 1.25;
                 }
 
                 #brain-settings-panel input {
                     display: block;
                     width: 100% !important;
                     max-width: 100% !important;
-                    min-height: 42px;
-                    margin: 0 0 6px;
                     box-sizing: border-box;
-                    font-size: 16px;
                 }
 
                 #brain-strategic-sale-controls {
                     display: grid !important;
                     grid-template-columns: repeat(2, minmax(0, 1fr));
-                    gap: 8px 14px !important;
-                    align-items: center !important;
-                    margin: 7px 0 8px;
                 }
 
                 #brain-strategic-sale-controls label {
                     display: grid !important;
                     grid-template-columns: auto minmax(68px, 1fr);
-                    align-items: center !important;
-                    gap: 7px !important;
                     min-width: 0;
-                    padding: 3px 0 !important;
-                    margin: 0 !important;
                 }
 
                 #brain-strategic-sale-controls select {
                     width: 100% !important;
                     min-width: 0;
-                    min-height: 36px;
                     box-sizing: border-box;
-                    font-size: 16px;
-                }
-
-                #wes-stock-save {
-                    min-height: 36px;
-                    margin-top: 2px;
-                    font-size: 14px !important;
-                    font-family: inherit !important;
-                }
-
-                #brain-header-content > div {
-                    font-size: inherit !important;
-                    line-height: inherit !important;
-                    font-family: inherit !important;
-                    font-weight: inherit !important;
-                }
-
-                #wes-stock-output b {
-                    font-size: inherit !important;
-                }
-            }
-
-            @media (max-width: 360px) and (orientation: portrait) {
-                #brain-header-content {
-                    font-size: 21px !important;
-                }
-
-                #wes-stock-run {
-                    font-size: 13px !important;
-                }
-
-                #brain-strategic-sale-controls {
-                    gap: 7px 10px !important;
                 }
             }
         `;
@@ -3654,32 +3516,19 @@ Current portfolio income:
 
 ${createBrainHeader()}
 
-<div class="cont-gray bottom-round">
+<div class="cont-gray p10 bottom-round">
 
 
-                <div id="wes-stock-output"
-    style="
-        padding:6px 0;
-    ">
+                <div id="wes-stock-output">
                     Welcome to The Brain.
                 </div>
 
-                <div id="brain-settings-panel"
-                    style="
-    display:none;
-">
+                <div id="brain-settings-panel" style="display:none;">
 
                     <input id="wes-stock-key"
                         type="password"
-                        placeholder="Paste Torn API key"
-                        style="width:280px;max-width:90%;padding:6px;"><br>
-                    <div style="
-                        margin:4px 0 10px;
-                        max-width:280px;
-                        font-size:11px;
-                        line-height:1.35;
-                        color:#999;
-                    ">
+                        placeholder="Paste Torn API key"><br>
+                    <div>
                         Your API key is stored locally and is never shared.
                         Supports Limited or Custom API keys.
                         Custom key permissions:
@@ -3690,20 +3539,22 @@ ${createBrainHeader()}
                     </div>
                             <input id="wes-stock-cash"
                                 type="text"
-                                placeholder="Deployable Capital"
-                                style="width:280px;max-width:90%;padding:6px;"><br>
-<div style="margin-top:14px;">
-    <div style="font-weight:700;margin-bottom:4px;">
+                                placeholder="Deployable Capital"><br>
+<div>
+    <div>
         Strategic Target
     </div>
 
-    <div style="font-size:12px;opacity:.8;margin-bottom:6px;">
+    <div>
         Choose one strategic-benefit stock you are intentionally accumulating.
         Shares already owned toward this target will be protected from rebalance recommendations.
     </div>
 
     ${buildStrategicTargetControl()}
 </div>
+
+<br>
+
                                     <div>
                                         <div>
                                             Strategic Sale Candidates
@@ -3715,17 +3566,14 @@ ${createBrainHeader()}
                                             selling. The default is 0.
                                         </div>
 
-                                        <div id="brain-strategic-sale-controls" style="
-                                            display:flex;
-                                            flex-wrap:wrap;
-                                            gap:6px;
-                                            align-items:center;
-                                        ">
+                                        <div id="brain-strategic-sale-controls">
                                             ${strategicSaleControls}
                                         </div>
                                     </div>
 
-                                    <div id="wes-elt-settings" style="margin-top:14px;">
+                                    <br>
+
+                                    <div id="wes-elt-settings">
     <div>
     <b>ELT — Planned Property Upgrades</b>
 </div>
@@ -3741,6 +3589,8 @@ ${createBrainHeader()}
     </select>
     <div id="wes-elt-upgrade-controls"></div>
 </div>
+
+<br>
 
                                     <div>
     <label for="wes-tci-active-at-start">
@@ -3762,17 +3612,17 @@ ${createBrainHeader()}
     </div>
 </div>
 
-                                    <div style="display:none;margin-top:12px;padding:10px;border:1px solid #555;border-radius:4px;max-width:580px;">
-                                        <div style="font-weight:700;margin-bottom:5px;">Bank Intelligence — TCI ROI</div>
-                                        <div style="font-size:12px;opacity:.8;margin-bottom:7px;">Read current bank data and live TCI share price. Estimates assume identical future terms; recommendations remain unchanged.</div>
+                                    <div style="display:none;">
+                                        <div>Bank Intelligence — TCI ROI</div>
+                                        <div>Read current bank data and live TCI share price. Estimates assume identical future terms; recommendations remain unchanged.</div>
                                         <button class="torn-btn" type="button" id="wes-bank-fetch">Read Bank Investment</button>
-                                        <div id="wes-bank-result" aria-live="polite" style="margin-top:8px;font-size:12px;line-height:1.6;overflow-wrap:anywhere;">Not fetched yet.</div>
-                                        <div id="wes-churn-panel" style="display:none;border-top:1px solid #555;margin-top:11px;padding-top:10px;">
-                                            <div style="font-weight:700;">TCI Churn Decision — read only</div>
-                                            <div style="font-size:11px;opacity:.8;margin:4px 0 8px;">Only scan for TCI acquisition in the final 8 days before maturity. Monetary holdings are evaluated; the existing Strategic Holdings options and non-monetary protections remain untouched. </div>
-                                            <div style="margin:6px 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                                                                                                <label for="wes-churn-test-source" style="font-size:11px;">TCI analysis:</label>
-                                                <select id="wes-churn-test-source" style="font-size:11px;max-width:280px;">
+                                        <div id="wes-bank-result" aria-live="polite">Not fetched yet.</div>
+                                        <div id="wes-churn-panel" style="display:none;">
+                                            <div>TCI Churn Decision — read only</div>
+                                            <div>Only scan for TCI acquisition in the final 8 days before maturity. Monetary holdings are evaluated; the existing Strategic Holdings options and non-monetary protections remain untouched. </div>
+                                            <div>
+                                                                                                <label for="wes-churn-test-source">TCI analysis:</label>
+                                                <select id="wes-churn-test-source">
                                                     <option value="live">LIVE — real Torn API</option>
                                                     <option value="roundtrip">TCI ROUND TRIP — simulation</option>
                                                 </select>
@@ -3782,9 +3632,9 @@ ${createBrainHeader()}
                                                 </div>
 
                                             </div>
-                                            <div id="wes-churn-test-banner" style="font-size:11px;color:#f5d58a;display:none;">TEST ONLY — synthetic inputs are never saved or used by normal recommendations.</div>
+                                            <div id="wes-churn-test-banner" style="display:none;">TEST ONLY — synthetic inputs are never saved or used by normal recommendations.</div>
                                             <button type="button" class="torn-btn" id="wes-churn-calc">SCAN ELIGIBLE PORTFOLIO</button>
-                                            <div id="wes-churn-result" style="margin-top:8px;line-height:1.6;overflow-wrap:anywhere;font-size:12px;color:#d8d8d8;" aria-live="polite">Read Bank Investment first, then scan your holdings.</div>
+                                            <div id="wes-churn-result" aria-live="polite">Read Bank Investment first, then scan your holdings.</div>
                                         </div>
                                     </div>
 
@@ -4318,7 +4168,7 @@ ${createBrainHeader()}
             return `<b>TCI CONTROLLED MODEL TEST — ${failed.length ? 'FAIL' : 'PASS'} (${checks.length - failed.length}/${checks.length})</b>
                 <div>Offline synthetic fixtures; your bank maturity, saved settings, holdings, and recommendations were not changed.</div>
                 <details open><summary>Checks</summary>${checks.map(([name, ok]) =>
-                `<div style="color:${ok ? '#a8d6b3' : '#ffaaa6'};">${ok ? '✓' : '✗'} ${churnEsc(name)}</div>`).join('')}</details>`;
+                `<div>${ok ? '✓' : '✗'} ${churnEsc(name)}</div>`).join('')}</details>`;
         };
         // Test laboratory: NO embedded user portfolio or transaction history.
         // Synthetic input starts from a fresh live snapshot and adjusts only
@@ -4466,13 +4316,13 @@ ${createBrainHeader()}
                         annualBonus, bankDaysLeft: maturityDays
                     }) : null;
                     const improvementText = (r) => Number.isFinite(r?.improvement) ? formatBankMoney(r.improvement) : 'Not available (' + churnEsc(r?.status || 'missing evidence') + ')';
-                    const compareHtml = selectedTestSource === 'compare' ? `<div style="margin-top:8px;border-top:1px solid #666;padding-top:6px;"><b>LIVE vs SIMULATED — same market snapshot</b></div>
+                    const compareHtml = selectedTestSource === 'compare' ? `<div><b>LIVE vs SIMULATED — same market snapshot</b></div>
                         <div>LIVE evaluation: ${churnEsc(liveReview.status)}; hypothetical SELL−KEEP annual income: ${improvementText(liveReview)}.</div>
                         <div>SIMULATED evaluation: ${churnEsc(review.status)}; hypothetical SELL−KEEP annual income: ${improvementText(review)}.</div>
                         <details><summary>What changed in the inputs?</summary>${fixtureDeltaHtml}</details>
-                        <div style="color:#ffd68a;">Marked-to-market share-capital difference introduced by fixture: ${fixtureCapitalDelta === null ? 'UNKNOWN (missing live prices)' : formatBankMoney(fixtureCapitalDelta)}. The fixture is not funded, so neither outcome measures actual CHURN profit. An annualized income difference is not a cash gain.</div>
+                        <div>Marked-to-market share-capital difference introduced by fixture: ${fixtureCapitalDelta === null ? 'UNKNOWN (missing live prices)' : formatBankMoney(fixtureCapitalDelta)}. The fixture is not funded, so neither outcome measures actual CHURN profit. An annualized income difference is not a cash gain.</div>
                         <div>These runs share today's price snapshot, bank assumptions, and optimizer. Only the holdings input changes. Source LIVE is restored by selecting LIVE or reloading.</div>`: '';
-                    churnResult.innerHTML = `<div style="font-weight:700;color:#f5d58a;">TEST ONLY — SIMULATED API HOLDINGS (NOT LIVE)</div>
+                    churnResult.innerHTML = `<div>TEST ONLY — SIMULATED API HOLDINGS (NOT LIVE)</div>
                         <div>Live-derived hypothetical holdings: ${syntheticFixture.stocks.length} tickers, including <b>TCI id 2: ${Number(fixtureTCI.shares).toLocaleString('en-US')} shares</b>; bonus.available=${String(fixtureTCI.bonus.available)}, increment=${fixtureTCI.bonus.increment}, progress=${fixtureTCI.bonus.progress}/${fixtureTCI.bonus.frequency}.</div>
                         <div>Differences from current real holdings: ${churnEsc(changed.join(', ') || 'None')} (actual TCI ${actualTCI.toLocaleString('en-US')} shares).</div>
                         ${compareHtml}
@@ -4480,7 +4330,7 @@ ${createBrainHeader()}
                         <div><b>KEEP vs SELL (annualized, hypothetical): ${churnEsc(review.status)}</b></div>
                         ${Number.isFinite(review.improvement) ? `<div>KEEP modeled annual income: ${formatBankMoney(review.keepIncome)}; SELL modeled annual income: ${formatBankMoney(review.sellIncome)}; difference: ${formatBankMoney(review.improvement)}.</div>` : `<div>${churnEsc(review.reason || 'Bank-window or missing-evidence guard active; no SELL authorization.')}</div>`}
                         ${review.transactions ? `<details><summary>Why? — optimized synthetic transactions</summary><b>SELL</b>${rows(review.transactions.sells, 'sell')}<b>BUY</b>${rows(review.transactions.buys, 'buy')}</details>` : ''}
-                        <div style="color:#ffd68a;">This scenario includes an unfunded synthetic TCI block. Financial gain is NOT a valid round-trip profit. For a capital-conserving analysis choose ROUND TRIP.</div>
+                        <div>This scenario includes an unfunded synthetic TCI block. Financial gain is NOT a valid round-trip profit. For a capital-conserving analysis choose ROUND TRIP.</div>
                         <div>Read-only. No saved settings, actual portfolio, bank investment, or LIVE recommendation was changed.</div>`;
                     return;
                 }
@@ -4567,18 +4417,18 @@ ${createBrainHeader()}
                         bankBonus: bonus, totalFees, period: duration, bankDays: testDays
                     });
                     const rangeLine = churnRange?.status === 'BOUNDED'
-                        ? `<div style="margin-top:7px;font-weight:700;color:#a8d6b3;">HOLD vs CHURN — modeled advantage range: ${formatBankMoney(churnRange.conservative)} to ${formatBankMoney(churnRange.optimistic)}.</div>
+                        ? `<div>HOLD vs CHURN — modeled advantage range: ${formatBankMoney(churnRange.conservative)} to ${formatBankMoney(churnRange.optimistic)}.</div>
                            <div>Bank bonus ${formatBankMoney(bonus)} (future bank maturity); all selling fees ${formatBankMoney(totalFees)}; missed benefit range ${formatBankMoney(churnRange.minLoss)}–${formatBankMoney(churnRange.maxLoss)}.</div>
                            <details><summary>Why? — missed payout audit</summary>${churnRange.losses.length ? churnRange.losses.map(l => `<div>${churnEsc(l.symbol)}: ${l.affected} increment(s) temporarily sold, ${l.events} displaced scheduled event(s), ${l.pending} potentially pending; loss ${formatBankMoney(l.minimum)}–${formatBankMoney(l.maximum)}.</div>`).join('') : '<div>No funding stocks sold; no missed benefits.</div>'}
                            <div>Range describes only uncertainty in existing pending benefit increments, under unchanged prices, immediate post-deposit sale, and original monetary holdings restored. Ready rewards are assumed collected before sale. Price changes and bank-rule verification are NOT included.</div></details>
                            <div>${churnRange.conservative > 0 ? 'Both bounds positive under modeled assumptions.' : churnRange.optimistic < 0 ? 'Both bounds negative under modeled assumptions.' : 'The modeled range reaches or crosses break-even; player judgment required.'}</div>`
-                        : `<div style="color:#ffd68a;">Full HOLD-vs-CHURN profit range NOT CERTIFIED (${churnEsc(churnRange?.status || 'MISSING_EVIDENCE')}). ${churnRange?.status === 'DIFFERENT_ALLOCATION' ? 'CHURN OUT holds a different monetary portfolio; a comparable multi-term income timeline is required.' : churnRange?.status === 'OUT_ONLY' ? 'This scenario already owns a full TCI block; no new bank bonus is credited.' : 'Required timing evidence is missing.'}</div>`;
+                        : `<div>Full HOLD-vs-CHURN profit range NOT CERTIFIED (${churnEsc(churnRange?.status || 'MISSING_EVIDENCE')}). ${churnRange?.status === 'DIFFERENT_ALLOCATION' ? 'CHURN OUT holds a different monetary portfolio; a comparable multi-term income timeline is required.' : churnRange?.status === 'OUT_ONLY' ? 'This scenario already owns a full TCI block; no new bank bonus is credited.' : 'Required timing evidence is missing.'}</div>`;
                     const formatTx = (rows, sale) => rows.length ? rows.map(r => `<div>${churnEsc(r.acronym)}: ${Number(r.shares).toLocaleString('en-US')} shares · ${formatBankMoney(sale ? r.netValue : r.cost)}</div>`).join('') : '<div>None</div>';
-                    churnResult.innerHTML = `<div style="font-weight:700;color:#f5d58a;">TEST ONLY — CHURN IN → CHURN OUT. Real capital, imaginary transactions.</div>
-                        <div style="color:#ffd68a;">${churnEsc(exclusionNote)}</div>
-                        ${pendingNote.length ? `<div style="color:#ffd68a;">Pending activation observed: ${churnEsc(pendingNote.join('; '))}. Calendar-event loss is a conservative upper bound for still-qualifying increments, not a confirmed missed-payout count.</div>` : ''}<div><b>${alreadyComplete ? 'TCI BLOCK OWNED — CHURN OUT review only' : plan.net > 0 ? 'CHURN IN — potential advantage' : 'CHURN IN — not profitable on modeled assumptions'}</b></div>
+                    churnResult.innerHTML = `<div>TEST ONLY — CHURN IN → CHURN OUT. Real capital, imaginary transactions.</div>
+                        <div>${churnEsc(exclusionNote)}</div>
+                        ${pendingNote.length ? `<div>Pending activation observed: ${churnEsc(pendingNote.join('; '))}. Calendar-event loss is a conservative upper bound for still-qualifying increments, not a confirmed missed-payout count.</div>` : ''}<div><b>${alreadyComplete ? 'TCI BLOCK OWNED — CHURN OUT review only' : plan.net > 0 ? 'CHURN IN — potential advantage' : 'CHURN IN — not profitable on modeled assumptions'}</b></div>
                         <div>Funding sold: ${churnEsc(plan.picked.map(x => x.symbol + ' (' + (x.soldIncrements || 1) + ' block(s), ' + x.shares.toLocaleString('en-US') + ' shares)').join(' + ') || 'cash only')}.</div>
-                        <div style="color:#ffd68a;">Partial sales preserve retained increments' payout calendars; only repurchased increments requalify. Full liquidation starts a fresh calendar. All increments use the ticker payout-event calendar; there is no blanket three-payout charge. For already-owned pending increments, the calendar-derived loss is a conservative upper bound because the original qualification date is not exposed. Do not treat the estimated advantage as certified profit. This assumes immediate CHURN OUT and unchanged prices.</div>
+                        <div>Partial sales preserve retained increments' payout calendars; only repurchased increments requalify. Full liquidation starts a fresh calendar. All increments use the ticker payout-event calendar; there is no blanket three-payout charge. For already-owned pending increments, the calendar-derived loss is a conservative upper bound because the original qualification date is not exposed. Do not treat the estimated advantage as certified profit. This assumes immediate CHURN OUT and unchanged prices.</div>
                         <div>TCI owned at start: ${existingTCI.toLocaleString('en-US')} shares; ${alreadyComplete ? 'no CHURN IN purchase needed' : 'purchase ' + tciSharesNeeded.toLocaleString('en-US') + ' additional shares'} (${formatBankMoney(tciCost)}). Funding sale fees: ${formatBankMoney(plan.feeOnFundingSales)}.</div>
                         <div>Cash after CHURN IN: ${formatBankMoney(afterInCash)}.</div>
                         <div><b>CHURN OUT — independent portfolio optimization</b></div>
@@ -4593,8 +4443,8 @@ ${createBrainHeader()}
                         <div>Remaining cash: ${formatBankMoney(finalCash)}. Total realized selling fees across both phases: ${formatBankMoney(totalFees)}.</div>
                         <div>Capital ledger: original ${formatBankMoney(originalCapital)} → final ${formatBankMoney(finalCapital)}. Difference is fees only (${formatBankMoney(totalFees)}).</div>
                         <div>Original optimizer reused; all stock prices held fixed in this simulation.</div></details>
-                        <div style="color:#a8d6b3;">CAPITAL CONSERVATION PASS — no imaginary TCI shares were added.</div>
-                        <div style="color:#bbb;">Read-only simulation. Not a live SELL/BUY instruction.</div>`;
+                        <div>CAPITAL CONSERVATION PASS — no imaginary TCI shares were added.</div>
+                        <div>Read-only simulation. Not a live SELL/BUY instruction.</div>`;
                     return;
                 }
                 // READY monetary rewards remain churn eligible. Their values
@@ -4603,7 +4453,7 @@ ${createBrainHeader()}
                 // operational requirement unmissable before a player sells.
                 const readyForCollection = eligible.filter(c => c.liveBonus.available).map(c => c.symbol);
                 const collectBeforeSale = readyForCollection.length
-                    ? `<div style="margin-top:7px;color:#ffd68a;font-weight:600;">Hey, bonehead! 😁 Collect your READY payouts before considering a rebalance: ${churnEsc(readyForCollection.join(', '))}. The comparison assumes you've claimed them; Torn has not confirmed collection.</div>`
+                    ? `<div>Hey, bonehead! 😁 Collect your READY payouts before considering a rebalance: ${churnEsc(readyForCollection.join(', '))}. The comparison assumes you've claimed them; Torn has not confirmed collection.</div>`
                     : '';
                 const { tciCost, bonus, duration, maturity } = churnMarketInputs;
                 if (!(tciCost > 0) || !(bonus > 0) || !Number.isFinite(maturity)) {
@@ -4613,7 +4463,7 @@ ${createBrainHeader()}
                 const actualDaysToMaturity = Math.max(0, Math.ceil((maturity * 1000 - Date.now()) / 86400000));
                 const daysToMaturity = simulateEightDays ? 8 : actualDaysToMaturity;
                 const simulationBanner = simulateEightDays
-                    ? `<div style="font-weight:700;color:#f5d58a;margin:6px 0;">TEST ONLY — simulated bank maturity in 8 days (actual: ${actualDaysToMaturity} days). No trades or saved data changed.</div>`
+                    ? `<div>TEST ONLY — simulated bank maturity in 8 days (actual: ${actualDaysToMaturity} days). No trades or saved data changed.</div>`
                     : '';
                 // Explicit policy: no TCI acquisition churn outside the 8-day window.
                 // Inside 7 days, a NEW purchase cannot safely activate by maturity.
@@ -4631,10 +4481,10 @@ ${createBrainHeader()}
                       <div><b>TCI owned — SELL evaluation (read only)</b></div>
                       <div>Shares held: ${(owned.TCI || 0).toLocaleString('en-US')} · gross value: ${formatBankMoney(heldValue)}</div>
                       <div>Estimated sale proceeds after 0.1% fee: ${formatBankMoney(netProceeds)}</div>
-                      <details style="margin-top:7px;"><summary><b>Why?</b></summary>
-                        <div style="padding:6px 0;">${churnEsc(currentBonusText)} Estimated bonus for one comparable future term: ${formatBankMoney(bonus)}. Annualized gross benefit against block value: ${(bonus * 365 / duration / heldValue * 100).toFixed(2)}%. Selling frees capital, but The Brain has NOT confirmed a superior purchase, repurchase timing, or a safe bank reactivation date. A sale can lose the next term’s 10% bank bonus. This is a review candidate, not a SELL instruction.</div>
+                      <details><summary><b>Why?</b></summary>
+                        <div>${churnEsc(currentBonusText)} Estimated bonus for one comparable future term: ${formatBankMoney(bonus)}. Annualized gross benefit against block value: ${(bonus * 365 / duration / heldValue * 100).toFixed(2)}%. Selling frees capital, but The Brain has NOT confirmed a superior purchase, repurchase timing, or a safe bank reactivation date. A sale can lose the next term’s 10% bank bonus. This is a review candidate, not a SELL instruction.</div>
                       </details>
-                      <div style="margin-top:6px;">Next maturity: ${daysToMaturity} day(s). ${daysToMaturity <= 8 ? 'Within the 8-day review window.' : 'Outside the 8-day churn window.'} Existing Strategic Holdings settings are unchanged.</div>`;
+                      <div>Next maturity: ${daysToMaturity} day(s). ${daysToMaturity <= 8 ? 'Within the 8-day review window.' : 'Outside the 8-day churn window.'} Existing Strategic Holdings settings are unchanged.</div>`;
                     return;
                 }
                 if (windowDecision === 'WAIT') {
@@ -4652,15 +4502,15 @@ ${createBrainHeader()}
                             const nextLabel = b.available ? 'READY' : `${b.daysLeft}d`;
                             const nextColor = b.available ? '#88d4a0' : '#f0f0f0';
                             const percentage = Math.max(0, Math.min(100, b.progress / b.frequency * 100));
-                            return `<tr style="color:#e7e7e7;">
-                                <td style="padding:5px 8px 5px 0;color:#e7e7e7;font-weight:600;white-space:nowrap;">${churnEsc(symbol)}</td>
-                                <td style="padding:5px 8px;color:#e7e7e7;min-width:130px;">
-                                    <span style="color:#c7c7c7;">${b.progress}/${b.frequency} days</span>
-                                    <div style="height:5px;margin-top:4px;background:#555;border-radius:3px;overflow:hidden;">
-                                        <div style="height:100%;width:${percentage}%;background:#8db49b;"></div>
+                            return `<tr>
+                                <td>${churnEsc(symbol)}</td>
+                                <td>
+                                    <span>${b.progress}/${b.frequency} days</span>
+                                    <div>
+                                        <div></div>
                                     </div>
                                 </td>
-                                <td style="padding:5px 0 5px 8px;color:${nextColor};text-align:right;white-space:nowrap;font-weight:${b.available ? '700' : '400'};">${nextLabel}</td>
+                                <td>${nextLabel}</td>
                             </tr>`;
                         }).join('');
                     // Read-only regression sample: two eligible monetary blocks,
@@ -4677,11 +4527,11 @@ ${createBrainHeader()}
                         const ev = churnEventDifference(c, h, 8);
                         if (!ev) return '';
                         const delta = ev.holdEvents - ev.churnEvents;
-                        return `<tr style="color:#e7e7e7;">
-                          <td style="padding:4px 8px 4px 0;color:#e7e7e7;">${churnEsc(c.symbol)} (${c.days}d)</td>
-                          <td style="padding:4px 8px;color:#e7e7e7;">${h}d</td>
-                          <td style="padding:4px 8px;color:#e7e7e7;text-align:center;">${ev.holdEvents} / ${ev.churnEvents}</td>
-                          <td style="padding:4px 0 4px 8px;color:#e7e7e7;text-align:right;">${delta > 0 ? '+' : ''}${delta}</td>
+                        return `<tr>
+                          <td>${churnEsc(c.symbol)} (${c.days}d)</td>
+                          <td>${h}d</td>
+                          <td>${ev.holdEvents} / ${ev.churnEvents}</td>
+                          <td>${delta > 0 ? '+' : ''}${delta}</td>
                         </tr>`;
                     })).join('');
                     // v6.3.4: monetary equivalent of payout events, using the SAME
@@ -4698,17 +4548,17 @@ ${createBrainHeader()}
                             const cells = diffs.map(ev => {
                                 const delta = ev.deferredEvents;
                                 const money = ev.difference;
-                                return `<td style="text-align:right;padding:4px 6px;color:#e7e7e7;white-space:nowrap;">${delta > 0 ? '+' : ''}${delta} · ${formatBankMoney(money)}</td>`;
+                                return `<td>${delta > 0 ? '+' : ''}${delta} · ${formatBankMoney(money)}</td>`;
                             }).join('');
-                            return `<tr><td style="padding:4px 6px 4px 0;color:#e7e7e7;font-weight:600;">${churnEsc(c.symbol)}</td><td style="padding:4px 6px;color:#c7c7c7;white-space:nowrap;">${c.days}d</td><td style="text-align:right;padding:4px 6px;color:#e7e7e7;white-space:nowrap;">${valueLabel}</td>${cells}</tr>`;
+                            return `<tr><td>${churnEsc(c.symbol)}</td><td>${c.days}d</td><td>${valueLabel}</td>${cells}</tr>`;
                         }).filter(Boolean).join('');
-                    const payoutValuationDiagnostic = `<details style="margin-top:7px;color:#e7e7e7;">
-                      <summary style="cursor:pointer;color:#e7e7e7;">Monetary payout valuation (${eligible.length} eligible; read only)</summary>
-                      <div style="color:#c7c7c7;">Hypothetical sale today, repurchase after 8 days. Per-reward values use The Brain's current live item/points values or fixed cash payouts.</div>
-                      ${payoutValuationRows ? `<div style="overflow-x:auto;margin-top:5px;"><table style="width:100%;border-collapse:collapse;font-size:12px;color:#e7e7e7;background:transparent;">
-                        <thead><tr style="border-bottom:1px solid #555;"><th style="color:#e7e7e7;text-align:left;">Stock</th><th style="color:#e7e7e7;">Cycle</th><th style="color:#e7e7e7;text-align:right;">Per reward</th><th style="color:#e7e7e7;text-align:right;">90d</th><th style="color:#e7e7e7;text-align:right;">180d</th><th style="color:#e7e7e7;text-align:right;">365d</th></tr></thead>
+                    const payoutValuationDiagnostic = `<details>
+                      <summary>Monetary payout valuation (${eligible.length} eligible; read only)</summary>
+                      <div>Hypothetical sale today, repurchase after 8 days. Per-reward values use The Brain's current live item/points values or fixed cash payouts.</div>
+                      ${payoutValuationRows ? `<div><table>
+                        <thead><tr><th>Stock</th><th>Cycle</th><th>Per reward</th><th>90d</th><th>180d</th><th>365d</th></tr></thead>
                         <tbody>${payoutValuationRows}</tbody></table></div>` : '<div>No holdings with a verified countdown and usable reward value. Run Analyze Portfolio to refresh live valuations.</div>'}
-                      <div style="color:#bcbcbc;margin-top:6px;">Each horizon cell shows the payout-count difference and its value within that horizon. These can be delayed rather than permanently lost payouts. READY rewards count as collected before sale in both scenarios; collect them in Torn first. Payout loss is counted only on sold increments. Inconsistent or missing payout evidence remains unpriced; no recommendation changes.</div>
+                      <div>Each horizon cell shows the payout-count difference and its value within that horizon. These can be delayed rather than permanently lost payouts. READY rewards count as collected before sale in both scenarios; collect them in Torn first. Payout loss is counted only on sold increments. Inconsistent or missing payout evidence remains unpriced; no recommendation changes.</div>
                     </details>`;
                     const sampleExplanation = eventSamples.map(c =>
                         c.liveBonus.available
@@ -4727,18 +4577,18 @@ ${createBrainHeader()}
                         ['31-day horizon endpoint included', churnPayments(15, 31, 77) === 3]
                     ];
                     const failedBoundaryTests = boundaryTests.filter(([, passed]) => !passed);
-                    const boundaryDiagnostic = `<details style="margin-top:7px;color:#e7e7e7;">
-                      <summary style="cursor:pointer;color:#e7e7e7;">Timing boundary checks — ${failedBoundaryTests.length ? 'REVIEW NEEDED' : 'PASS'} (${boundaryTests.length})</summary>
-                      <div style="color:#c7c7c7;">READY reward: collect before selling; counting begins just after collection, so no day-zero payout is counted twice. A repurchased stock starts a full new cycle. Payouts on the horizon's final day are counted.</div>
-                      ${boundaryTests.map(([name, passed]) => `<div style="color:${passed ? '#a8d6b3' : '#ffaaa6'};">${passed ? '✓' : '✗'} ${churnEsc(name)}</div>`).join('')}
+                    const boundaryDiagnostic = `<details>
+                      <summary>Timing boundary checks — ${failedBoundaryTests.length ? 'REVIEW NEEDED' : 'PASS'} (${boundaryTests.length})</summary>
+                      <div>READY reward: collect before selling; counting begins just after collection, so no day-zero payout is counted twice. A repurchased stock starts a full new cycle. Payouts on the horizon's final day are counted.</div>
+                      ${boundaryTests.map(([name, passed]) => `<div>${passed ? '✓' : '✗'} ${churnEsc(name)}</div>`).join('')}
                     </details>`;
-                    const eventDiagnostic = `<details style="margin-top:7px;color:#e7e7e7;">
-                      <summary style="cursor:pointer;color:#e7e7e7;">Payout-event test (read only)</summary>
-                      <div style="color:#c7c7c7;">Hypothetical sale today, eight days away, then repurchase with countdown reset. ${sampleExplanation}</div>
-                      ${sampleRows ? `<div style="overflow-x:auto;margin-top:5px;"><table style="width:100%;border-collapse:collapse;font-size:12px;color:#e7e7e7;background:transparent;">
-                        <thead><tr style="border-bottom:1px solid #555;"><th style="color:#e7e7e7;text-align:left;">Stock</th><th style="color:#e7e7e7;">Horizon</th><th style="color:#e7e7e7;">Hold / rebuy</th><th style="color:#e7e7e7;text-align:right;">Payout difference</th></tr></thead>
+                    const eventDiagnostic = `<details>
+                      <summary>Payout-event test (read only)</summary>
+                      <div>Hypothetical sale today, eight days away, then repurchase with countdown reset. ${sampleExplanation}</div>
+                      ${sampleRows ? `<div><table>
+                        <thead><tr><th>Stock</th><th>Horizon</th><th>Hold / rebuy</th><th>Payout difference</th></tr></thead>
                         <tbody>${sampleRows}</tbody></table></div>` : '<div>No unambiguous eligible 7-day or 31-day blocks available for this test.</div>'}
-                      <div style="color:#bcbcbc;margin-top:6px;">Payout difference is a count within the stated horizon, not necessarily permanently lost rewards. Does not change TCI WAIT status or portfolio recommendations.</div>
+                      <div>Payout difference is a count within the stated horizon, not necessarily permanently lost rewards. Does not change TCI WAIT status or portfolio recommendations.</div>
                     </details>`;
                     // The detailed API payout tables and deterministic diagnostic calculations
                     // remain internal. In the normal UI, show the decision and its reason.
@@ -4843,7 +4693,7 @@ ${createBrainHeader()}
                         : 'Select Yes or No above, then Save Settings. No TCI bonus is assumed.';
                 // Valuation only: fetch the same Torn stock feed and price normalizer already
                 // used by the existing optimizer. Never substitute a guessed share price.
-                let tciValuation = '<div style="opacity:.8;margin-top:7px;">Live TCI price unavailable; ROI not calculated.</div>';
+                let tciValuation = '<div>Live TCI price unavailable; ROI not calculated.</div>';
                 try {
                     const stockResponse = await api(
                         `https://api.torn.com/torn/?selections=stocks&key=${encodeURIComponent(key)}`,
@@ -4861,20 +4711,20 @@ ${createBrainHeader()}
                         const annualRoi = annualEquivalent / blockCost * 100;
                         const termRoi = hypothetical / blockCost * 100;
                         tciValuation = `
-                            <div style="border-top:1px solid #555;margin-top:9px;padding-top:7px;"><b>TCI — read-only dynamic valuation</b></div>
+                            <div><b>TCI — read-only dynamic valuation</b></div>
                             <div><b>Live share price:</b> ${formatBankMoney(tciSharePrice)}</div>
                             <div><b>Required block:</b> ${requiredShares.toLocaleString('en-US')} shares</div>
                             <div><b>Block purchase value:</b> ${formatBankMoney(blockCost)}</div>
                             <div><b>Bonus as % of block value per ${duration}-day term:</b> ${termRoi.toFixed(2)}%</div>
                             <div><b>Annualized bonus equivalent:</b> ${formatBankMoney(annualEquivalent)}</div>
                             <div><b>Annualized gross ROI on block value:</b> ${annualRoi.toFixed(2)}%</div>
-                            <div style="opacity:.75;">Illustrative: assumes the same bank profit and term repeat continuously. Excludes trading fees, price risk, idle time, and alternative returns. Not a buy/sell signal.</div>
+                            <div>Illustrative: assumes the same bank profit and term repeat continuously. Excludes trading fees, price risk, idle time, and alternative returns. Not a buy/sell signal.</div>
                         `;
                     } else if (hypothetical === null) {
-                        tciValuation = '<div style="opacity:.8;margin-top:7px;">Select whether TCI was active at investment start to calculate ROI.</div>';
+                        tciValuation = '<div>Select whether TCI was active at investment start to calculate ROI.</div>';
                     }
                 } catch (priceError) {
-                    tciValuation = `<div style="opacity:.8;margin-top:7px;">Live TCI price unavailable (${escapeBankText(priceError?.message || 'request failed')}); ROI not calculated.</div>`;
+                    tciValuation = `<div>Live TCI price unavailable (${escapeBankText(priceError?.message || 'request failed')}); ROI not calculated.</div>`;
                 }
                 bankResult.innerHTML = `
                     <div><b>Principal:</b> ${formatBankMoney(principal)}</div>
@@ -4883,9 +4733,9 @@ ${createBrainHeader()}
                     <div><b>Started:</b> ${escapeBankText(bankDate(start))}</div>
                     <div><b>Matures:</b> ${escapeBankText(bankDate(maturity))}</div>
                     <div><b>TCI at investment start:</b> ${answer === 'yes' ? 'Yes' : answer === 'no' ? 'No' : 'Not specified'}</div>
-                    <div style="margin-top:5px;"><b>${answer === 'yes' ? 'TCI share of reported profit' : 'Hypothetical TCI bonus'}:</b> ${hypothetical === null ? 'Unavailable until confirmed' : formatBankMoney(hypothetical)}</div>
-                    <div style="opacity:.8;">${escapeBankText(reason)}</div>
-                    <div style="opacity:.7;">This reports the API profit as supplied; it does not infer profit from the recorded APR.</div>
+                    <div><b>${answer === 'yes' ? 'TCI share of reported profit' : 'Hypothetical TCI bonus'}:</b> ${hypothetical === null ? 'Unavailable until confirmed' : formatBankMoney(hypothetical)}</div>
+                    <div>${escapeBankText(reason)}</div>
+                    <div>This reports the API profit as supplied; it does not infer profit from the recorded APR.</div>
                     ${tciValuation}
                 `;
             } catch (error) {
