@@ -133,6 +133,7 @@
 
      🟢 KEEP SAVING
      🟠 REBALANCE
+     🟠 CHURN
      🔵 BUY
      🔴 ERROR
 
@@ -155,10 +156,10 @@
     const CASH_STORAGE = 'wes_stock_roi_cash_v33';
     const STRATEGIC_SALE_STORAGE = 'wes_stock_strategic_sale_blocks_v41';
     const STRATEGIC_TARGET_STORAGE = 'wes_stock_strategic_target_v61';
-    const TCI_BANK_INVESTMENT_STORAGE = 'wes_brain_tci_bank_investment_start_v620';
-    const TCI_BANK_ACTIVE_STORAGE = 'wes_brain_tci_bank_active_at_start_v613';
-    const ELT_PROPERTY_STORAGE = 'wes_brain_elt_property_v640';
-    const ELT_UPGRADES_STORAGE = 'wes_brain_elt_upgrades_v640';
+    const ELT_PLAN_STORAGE = 'wes_brain_elt_plans_v640';
+    const TCI_PARTIAL_PROTECTION_STORAGE = 'wes_brain_tci_partial_protection_v640';
+    let eltPropertyCache = [];
+    let eltPropertyLoadError = '';
     const PASSIVE_STOCK_ACTIVATION_DAYS = 7;
     // Torn charges a 0.1% fee on the total value of shares sold.
     const STOCK_SALE_FEE_RATE = 0.001;
@@ -733,7 +734,7 @@
         const required = STOCKS.TCI.required;
         const shares = Number(owned.TCI || 0);
         const price = Number(byAcronym.TCI?.price);
-        if (shares !== required) return { status: 'NOT_ONE_BLOCK' };
+        if (shares < required) return { status: 'NOT_ONE_BLOCK' };
         if (!Number.isFinite(annualBonus) || annualBonus < 0 ||
             !Number.isFinite(price) || price <= 0 ||
             !Number.isFinite(Number(liquidCash)) || liquidCash < 0)
@@ -747,7 +748,9 @@
         // protecting Strategic Holdings in both scenarios.
         const keep = buildStable(liquidCash, owned, byAcronym,
             strategicSaleLimits, strategicTarget);
-        const soldOwned = { ...owned, TCI: 0 };
+        // Remove exactly one benefit block for the comparison. Any shares above
+        // that block remain in the scenario and are handled as ordinary capital.
+        const soldOwned = { ...owned, TCI: Math.max(0, shares - required) };
         const sold = buildStable(liquidCash + net, soldOwned, byAcronym,
             strategicSaleLimits, strategicTarget);
         const keepValuation = buildStable === buildStableIdealPortfolio
@@ -772,7 +775,7 @@
         const actualTransactions = buildNetTransactions(owned, sold.idealPortfolio.holdings, byAcronym);
         const actualBuys = actualTransactions.buys;
         const actualSells = actualTransactions.sells;
-        const tciSale = actualSells.find(x => x.acronym === 'TCI' && x.shares === required);
+        const tciSale = actualSells.find(x => x.acronym === 'TCI' && x.shares >= required);
         const purchaseCost = actualBuys.reduce((total, b) => total + Number(b.cost || 0), 0);
         const saleProceeds = actualSells.reduce((total, s) => total + Number(s.netValue || 0), 0);
         const leftover = Number(sold.idealPortfolio.cashRemaining);
@@ -818,7 +821,7 @@
             !Number.isFinite(review.gross) || review.gross <= 0) return false;
         const tx = review.transactions;
         if (!tx || !Array.isArray(tx.sells) || !Array.isArray(tx.buys) ||
-            !tx.sells.some(s => s.acronym === 'TCI' && s.shares === required) ||
+            !tx.sells.some(s => s.acronym === 'TCI' && s.shares >= required) ||
             !tx.buys.length) return false;
         // Compare against doing nothing; fees are already in net sale proceeds.
         // A zero improvement is HOLD. Do not create a fabricated profit floor.
@@ -938,7 +941,6 @@
     const ELT_PROPERTY_UPGRADES = Object.freeze({
         CASTLE: {
             label: 'Castle',
-            baseCost: 200000000,
             upgrades: Object.freeze({
                 interiorSufficient: { label: 'Interior Modification — Sufficient', cost: 50000000 },
                 interiorSuperior: { label: 'Interior Modification — Superior', cost: 100000000 },
@@ -959,7 +961,6 @@
 
         PI: {
             label: 'Private Island',
-            baseCost: 500000000,
             upgrades: Object.freeze({
                 interiorSufficient: { label: 'Interior Modification — Sufficient', cost: 125000000 },
                 interiorSuperior: { label: 'Interior Modification — Superior', cost: 250000000 },
@@ -981,299 +982,356 @@
         }
     });
 
-    function calculateEltUpgradePlan(propertyKey, selectedUpgradeIds = []) {
-        const property = ELT_PROPERTY_UPGRADES[propertyKey];
+    const ELT_PROPERTY_KEY_BY_NAME = Object.freeze({
+        'Private Island': 'PI',
+        'Castle': 'CASTLE'
+    });
 
-        if (!property) {
-            return {
-                propertyKey,
-                propertyLabel: '',
-                selectedUpgrades: [],
-                upgradeCost: 0,
-                eltSavings: 0
-            };
+    const ELT_MODIFICATION_TO_UPGRADE = Object.freeze({
+        'Sufficient Interior Modification': 'interiorSufficient',
+        'Superior Interior Modification': 'interiorSuperior',
+        'Hot Tub': 'hotTub',
+        'Sauna': 'sauna',
+        'Small Pool': 'poolSmall',
+        'Medium Pool': 'poolMedium',
+        'Large Pool': 'poolLarge',
+        'Advanced Shooting Range': 'shootingRange',
+        'Open Bar': 'openBar',
+        'Small Vault': 'vaultSmall',
+        'Medium Vault': 'vaultMedium',
+        'Large Vault': 'vaultLarge',
+        'Extra Large Vault': 'vaultExtraLarge',
+        'Medical Facility': 'medicalFacility',
+        'Airstrip': 'airstrip',
+        'Airstrip with Plane': 'airstrip',
+        'Private Yacht': 'privateYacht'
+    });
+
+    const ELT_TIER_GROUPS = Object.freeze({
+        interior: ['interiorSufficient', 'interiorSuperior'],
+        pool: ['poolSmall', 'poolMedium', 'poolLarge'],
+        vault: ['vaultSmall', 'vaultMedium', 'vaultLarge', 'vaultExtraLarge']
+    });
+
+    function eltPropertyKey(propertyRecord) {
+        return ELT_PROPERTY_KEY_BY_NAME[propertyRecord?.property?.name] || '';
+    }
+
+    function normalizeEltProperties(rawProperties = []) {
+        if (!Array.isArray(rawProperties)) return [];
+        return rawProperties
+            .map(property => ({
+                id: Number(property?.id),
+                ownerId: Number(property?.owner?.id),
+                propertyId: Number(property?.property?.id),
+                propertyName: String(property?.property?.name || ''),
+                modifications: Array.isArray(property?.modifications)
+                    ? property.modifications.map(String)
+                    : []
+            }))
+            .filter(property => Number.isFinite(property.id) && property.id > 0)
+            .filter(property => ELT_PROPERTY_KEY_BY_NAME[property.propertyName]);
+    }
+
+    async function readEltProperties(apiKey) {
+        // /user/properties can include a spouse-owned residence. Resolve the API-key
+        // player's own ID from /user/basic, then discard every property not owned by
+        // that player. Do not infer ownership from name, residence order, or value.
+        const [basicResponse, propertyResponse] = await Promise.all([
+            api(
+                `https://api.torn.com/v2/user/basic?key=${encodeURIComponent(apiKey)}`,
+                { label: 'Torn player identity', timeoutMs: 10000 }
+            ),
+            api(
+                `https://api.torn.com/v2/user/properties?key=${encodeURIComponent(apiKey)}`,
+                { label: 'Torn properties', timeoutMs: 10000 }
+            )
+        ]);
+
+        const playerId = Number(
+            basicResponse?.data?.id ??
+            basicResponse?.data?.basic?.id ??
+            basicResponse?.data?.profile?.id
+        );
+        if (!(playerId > 0)) {
+            throw new Error('Torn did not return the API-key player ID needed to identify owned properties.');
         }
 
-        const selectedUpgrades = selectedUpgradeIds
-            .map(id => ({
-                id,
-                ...property.upgrades[id]
-            }))
-            .filter(upgrade =>
-                upgrade.label &&
-                Number.isFinite(upgrade.cost) &&
-                upgrade.cost > 0
-            );
-
-        const upgradeCost = selectedUpgrades.reduce(
-            (total, upgrade) => total + upgrade.cost,
-            0
-        );
+        const properties = normalizeEltProperties(propertyResponse?.data?.properties || [])
+            .filter(property => property.ownerId === playerId);
 
         return {
-            propertyKey,
-            propertyLabel: property.label,
-            selectedUpgrades,
+            properties,
+            playerId,
+            diagnostics: [basicResponse.diagnostic, propertyResponse.diagnostic].filter(Boolean)
+        };
+    }
+
+    function getEltPlanSettings() {
+        try {
+            const parsed = JSON.parse(localStorage.getItem(ELT_PLAN_STORAGE) || '[]');
+            if (!Array.isArray(parsed)) return [];
+            return parsed
+                .map(entry => ({
+                    propertyId: Number(entry?.propertyId),
+                    selectedUpgradeIds: Array.isArray(entry?.selectedUpgradeIds)
+                        ? [...new Set(entry.selectedUpgradeIds.map(String))]
+                        : []
+                }))
+                .filter(entry => Number.isFinite(entry.propertyId) && entry.propertyId > 0);
+        } catch (error) {
+            return [];
+        }
+    }
+
+    function saveEltPlanSettings(plans = []) {
+        const normalized = plans
+            .map(entry => ({
+                propertyId: Number(entry?.propertyId),
+                selectedUpgradeIds: Array.isArray(entry?.selectedUpgradeIds)
+                    ? [...new Set(entry.selectedUpgradeIds.map(String))]
+                    : []
+            }))
+            .filter(entry => Number.isFinite(entry.propertyId) && entry.propertyId > 0);
+        localStorage.setItem(ELT_PLAN_STORAGE, JSON.stringify(normalized));
+        return normalized;
+    }
+
+    function getInstalledEltUpgradeIds(propertyRecord) {
+        return new Set((propertyRecord?.modifications || [])
+            .map(name => ELT_MODIFICATION_TO_UPGRADE[name])
+            .filter(Boolean));
+    }
+
+    function getAvailableEltUpgradeIds(propertyRecord) {
+        const key = eltPropertyKey({ property: { name: propertyRecord?.propertyName } });
+        const definition = ELT_PROPERTY_UPGRADES[key];
+        if (!definition) return [];
+        const installed = getInstalledEltUpgradeIds(propertyRecord);
+        const blocked = new Set(installed);
+
+        for (const tiers of Object.values(ELT_TIER_GROUPS)) {
+            let highestInstalled = -1;
+            tiers.forEach((id, index) => {
+                if (installed.has(id)) highestInstalled = Math.max(highestInstalled, index);
+            });
+            tiers.forEach((id, index) => {
+                if (index <= highestInstalled) blocked.add(id);
+            });
+        }
+
+        return Object.keys(definition.upgrades).filter(id => !blocked.has(id));
+    }
+
+    function calculateEltUpgradePackage(plans = [], properties = []) {
+        const byId = new Map(properties.map(property => [property.id, property]));
+        const propertyPlans = [];
+        const flattened = [];
+
+        for (const plan of plans) {
+            const property = byId.get(Number(plan.propertyId));
+            if (!property) continue;
+            const propertyKey = ELT_PROPERTY_KEY_BY_NAME[property.propertyName];
+            const definition = ELT_PROPERTY_UPGRADES[propertyKey];
+            if (!definition) continue;
+            const available = new Set(getAvailableEltUpgradeIds(property));
+            const selectedUpgrades = (plan.selectedUpgradeIds || [])
+                .filter(id => available.has(id))
+                .map(id => ({ id, ...definition.upgrades[id] }))
+                .filter(upgrade => upgrade.label && Number.isFinite(upgrade.cost) && upgrade.cost > 0);
+            if (!selectedUpgrades.length) continue;
+            const upgradeCost = selectedUpgrades.reduce((sum, upgrade) => sum + upgrade.cost, 0);
+            const propertyLabel = `${property.propertyName} #${property.id}`;
+            propertyPlans.push({
+                propertyId: property.id,
+                propertyKey,
+                propertyLabel,
+                selectedUpgrades,
+                upgradeCost,
+                eltSavings: upgradeCost * 0.10
+            });
+            selectedUpgrades.forEach(upgrade => flattened.push({
+                ...upgrade,
+                propertyId: property.id,
+                propertyLabel
+            }));
+        }
+
+        const upgradeCost = propertyPlans.reduce((sum, plan) => sum + plan.upgradeCost, 0);
+        return {
+            properties: propertyPlans,
+            propertyLabel: propertyPlans.length === 1
+                ? propertyPlans[0].propertyLabel
+                : `${propertyPlans.length} properties`,
+            selectedUpgrades: flattened,
             upgradeCost,
             eltSavings: upgradeCost * 0.10
         };
     }
 
-    function evaluateEltChurnEconomics({
-        eltSavings,
-        churnCost
-    }) {
-        if (
-            !Number.isFinite(eltSavings) ||
-            eltSavings < 0 ||
-            !Number.isFinite(churnCost) ||
-            churnCost < 0
-        ) {
-            return null;
-        }
-
+    function evaluateEltChurnEconomics({ eltSavings, churnCost }) {
+        if (!Number.isFinite(eltSavings) || eltSavings < 0 ||
+            !Number.isFinite(churnCost) || churnCost < 0) return null;
         const netAdvantage = eltSavings - churnCost;
-
-        return {
-            eltSavings,
-            churnCost,
-            netAdvantage,
-            favorable: netAdvantage > 0
-        };
+        return { eltSavings, churnCost, netAdvantage, favorable: netAdvantage > 0 };
     }
 
-    function calculateEltFundingRequirement({
-        ownedShares,
-        sharePrice,
-        liquidCash
-    }) {
+    function calculateEltFundingRequirement({ ownedShares, sharePrice, liquidCash }) {
         const requiredShares = STOCKS.ELT.required;
-
-        if (
-            !Number.isFinite(ownedShares) ||
-            ownedShares < 0 ||
-            !Number.isFinite(sharePrice) ||
-            sharePrice <= 0 ||
-            !Number.isFinite(liquidCash) ||
-            liquidCash < 0
-        ) {
-            return null;
-        }
-
-        const sharesNeeded = Math.max(
-            0,
-            requiredShares - ownedShares
-        );
-
-        const purchaseCost =
-            sharesNeeded * sharePrice;
-
-        const capitalShortfall = Math.max(
-            0,
-            purchaseCost - liquidCash
-        );
-
-        return {
-            requiredShares,
-            ownedShares,
-            sharesNeeded,
-            sharePrice,
-            purchaseCost,
-            liquidCash,
-            capitalShortfall
-        };
+        if (!Number.isFinite(ownedShares) || ownedShares < 0 ||
+            !Number.isFinite(sharePrice) || sharePrice <= 0 ||
+            !Number.isFinite(liquidCash) || liquidCash < 0) return null;
+        const sharesNeeded = Math.max(0, requiredShares - ownedShares);
+        const purchaseCost = sharesNeeded * sharePrice;
+        const capitalShortfall = Math.max(0, purchaseCost - liquidCash);
+        return { requiredShares, ownedShares, sharesNeeded, sharePrice, purchaseCost, liquidCash, capitalShortfall };
     }
 
-    function updateEltSummary(propertyKey, selectedUpgradeIds = []) {
-        const summary = document.getElementById('wes-elt-summary');
-
-        if (!summary) return;
-
-        const plan = calculateEltUpgradePlan(
-            propertyKey,
-            selectedUpgradeIds
-        );
-
-        summary.innerHTML = `
-        <br>
-        <div><b>Planned upgrade spend:</b> ${money(plan.upgradeCost)}</div>
-        <div><b>ELT savings:</b> ${money(plan.eltSavings)}</div>
-    `;
+    function eltPropertyDisplayName(property) {
+        return `${property.propertyName} #${property.id}`;
     }
 
-    function getEltUpgradeSettings() {
-        const propertyKey =
-            localStorage.getItem(ELT_PROPERTY_STORAGE) || 'PI';
-
-        let selectedUpgradeIds = [];
-
-        try {
-            const saved = JSON.parse(
-                localStorage.getItem(ELT_UPGRADES_STORAGE) || '[]'
-            );
-
-            if (Array.isArray(saved)) {
-                selectedUpgradeIds = saved;
-            }
-        } catch (error) {
-            selectedUpgradeIds = [];
-        }
-
-        return {
-            propertyKey:
-                ELT_PROPERTY_UPGRADES[propertyKey]
-                    ? propertyKey
-                    : 'PI',
-            selectedUpgradeIds
-        };
-    }
-
-    function saveEltUpgradeSettings(propertyKey, selectedUpgradeIds = []) {
-        const safePropertyKey =
-            ELT_PROPERTY_UPGRADES[propertyKey]
-                ? propertyKey
-                : 'PI';
-
-        const validUpgradeIds = selectedUpgradeIds.filter(id =>
-            ELT_PROPERTY_UPGRADES[safePropertyKey].upgrades[id]
-        );
-
-        localStorage.setItem(
-            ELT_PROPERTY_STORAGE,
-            safePropertyKey
-        );
-
-        localStorage.setItem(
-            ELT_UPGRADES_STORAGE,
-            JSON.stringify(validUpgradeIds)
-        );
-
-        return {
-            propertyKey: safePropertyKey,
-            selectedUpgradeIds: validUpgradeIds
-        };
-    }
-    function buildEltUpgradeControls(propertyKey, selectedUpgradeIds = []) {
+    function buildEltUpgradeControls(propertyRecord, selectedUpgradeIds = [], rowIndex = 0) {
+        if (!propertyRecord) return '<div>Select a property.</div>';
+        const propertyKey = ELT_PROPERTY_KEY_BY_NAME[propertyRecord.propertyName];
         const property = ELT_PROPERTY_UPGRADES[propertyKey];
+        if (!property) return '<div>This property type is not modeled for ELT yet.</div>';
 
-        if (!property) return '';
+        const availableIds = new Set(getAvailableEltUpgradeIds(propertyRecord));
+        const selected = new Set(selectedUpgradeIds.filter(id => availableIds.has(id)));
+        const groups = { interior: [], pool: [], vault: [], other: [] };
+        for (const [id, upgrade] of Object.entries(property.upgrades)) {
+            if (!availableIds.has(id)) continue;
+            if (id.startsWith('interior')) groups.interior.push([id, upgrade]);
+            else if (id.startsWith('pool')) groups.pool.push([id, upgrade]);
+            else if (id.startsWith('vault')) groups.vault.push([id, upgrade]);
+            else groups.other.push([id, upgrade]);
+        }
 
-        const selected = new Set(selectedUpgradeIds);
-
-        const groups = {
-            interior: [],
-            pool: [],
-            vault: [],
-            other: []
+        const buildRadioGroup = (title, groupName, entries) => {
+            if (!entries.length) return '';
+            const radioName = `wes-elt-${rowIndex}-${groupName}`;
+            return `<div><b>${title}</b><br>
+                <label><input type="radio" name="${radioName}" class="wes-elt-upgrade" data-upgrade-id="" data-elt-group="${groupName}" ${entries.every(([id]) => !selected.has(id)) ? 'checked' : ''}> None</label><br>
+                ${entries.map(([id, upgrade]) => `<label><input type="radio" name="${radioName}" class="wes-elt-upgrade" data-upgrade-id="${id}" data-elt-group="${groupName}" ${selected.has(id) ? 'checked' : ''}> ${upgrade.label} — ${money(upgrade.cost)}</label><br>`).join('')}
+                <div data-elt-warning="${groupName}" style="display:none;"><b>Heads up:</b> Lower-tier upgrades do not reduce the cost of a later higher-tier upgrade. Upgrading again later requires paying the full higher-tier price.</div>
+            </div>`;
         };
 
-        for (const [id, upgrade] of Object.entries(property.upgrades)) {
-            if (id.startsWith('interior')) {
-                groups.interior.push([id, upgrade]);
-            } else if (id.startsWith('pool')) {
-                groups.pool.push([id, upgrade]);
-            } else if (id.startsWith('vault')) {
-                groups.vault.push([id, upgrade]);
-            } else {
-                groups.other.push([id, upgrade]);
-            }
-        }
+        const buildCheckboxGroup = (title, entries) => {
+            if (!entries.length) return '';
+            return `<div><b>${title}</b><br>${entries.map(([id, upgrade]) => `<label><input type="checkbox" class="wes-elt-upgrade" data-upgrade-id="${id}" ${selected.has(id) ? 'checked' : ''}> ${upgrade.label} — ${money(upgrade.cost)}</label><br>`).join('')}</div>`;
+        };
 
-        const buildRadioGroup = (title, groupName, entries) => `
-        <div>
-            <b>${title}</b><br>
+        const installedText = propertyRecord.modifications.length
+            ? propertyRecord.modifications.join('; ')
+            : 'None reported';
+        const controls = [
+            buildRadioGroup('Interior', 'interior', groups.interior),
+            buildRadioGroup('Pool', 'pool', groups.pool),
+            buildRadioGroup('Vault', 'vault', groups.vault),
+            buildCheckboxGroup('Other Upgrades', groups.other)
+        ].filter(Boolean).join('<br>');
 
-            <label>
-    <input
-        type="radio"
-        name="wes-elt-${groupName}"
-        class="wes-elt-upgrade"
-        data-upgrade-id=""
-        data-elt-group="${groupName}"
-        ${entries.every(([id]) => !selected.has(id)) ? 'checked' : ''}
-    >
-    None
-</label><br>
-
-${entries.map(([id, upgrade]) => `
-    <label>
-        <input
-            type="radio"
-            name="wes-elt-${groupName}"
-            class="wes-elt-upgrade"
-            data-upgrade-id="${id}"
-            data-elt-group="${groupName}"
-            ${selected.has(id) ? 'checked' : ''}
-        >
-        ${upgrade.label} — ${money(upgrade.cost)}
-    </label><br>
-`).join('')}
-
-<div
-    data-elt-warning="${groupName}"
-    style="display:none;"
->
-    <b>Heads up:</b> Lower-tier upgrades do not reduce the cost of a later higher-tier upgrade. Upgrading again later requires paying the full higher-tier price.
-</div>
-        </div>
-    `;
-
-        const buildCheckboxGroup = (title, entries) => `
-        <div>
-            <b>${title}</b><br>
-
-            ${entries.map(([id, upgrade]) => `
-                <label>
-                    <input
-                        type="checkbox"
-                        class="wes-elt-upgrade"
-                        data-upgrade-id="${id}"
-                        ${selected.has(id) ? 'checked' : ''}
-                    >
-                    ${upgrade.label} — ${money(upgrade.cost)}
-                </label><br>
-            `).join('')}
-        </div>
-    `;
-
-        return `
-        <br>
-        ${buildRadioGroup('Interior', 'interior', groups.interior)}
-        <br>
-        ${buildRadioGroup('Pool', 'pool', groups.pool)}
-        <br>
-        ${buildRadioGroup('Vault', 'vault', groups.vault)}
-        <br>
-        ${buildCheckboxGroup('Other Upgrades', groups.other)}
-    `;
+        return `<div><small>Installed (API): ${installedText}</small></div><br>${controls || '<div>No modeled upgrades remain for this property.</div>'}`;
     }
+
     function updateEltUpgradeAdvisories(container) {
+        if (!container) return;
         const lowerTierUpgrades = new Set([
-            'interiorSufficient',
-            'poolSmall',
-            'poolMedium',
-            'vaultSmall',
-            'vaultMedium',
-            'vaultLarge'
+            'interiorSufficient', 'poolSmall', 'poolMedium',
+            'vaultSmall', 'vaultMedium', 'vaultLarge'
         ]);
+        container.querySelectorAll('[data-elt-warning]').forEach(warning => {
+            const groupName = warning.dataset.eltWarning;
+            const selected = container.querySelector(`input[data-elt-group="${groupName}"]:checked`);
+            warning.style.display = selected && lowerTierUpgrades.has(selected.dataset.upgradeId) ? '' : 'none';
+        });
+    }
 
-        for (const groupName of ['interior', 'pool', 'vault']) {
-            const selected = container.querySelector(
-                `input[data-elt-group="${groupName}"]:checked`
-            );
+    function collectEltPlannerRows() {
+        const rows = [...document.querySelectorAll('.wes-elt-property-plan')];
+        return rows.map(row => ({
+            propertyId: Number(row.querySelector('.wes-elt-property-select')?.value),
+            selectedUpgradeIds: [...row.querySelectorAll('.wes-elt-upgrade:checked')]
+                .map(input => input.dataset.upgradeId)
+                .filter(Boolean)
+        })).filter(plan => Number.isFinite(plan.propertyId) && plan.propertyId > 0);
+    }
 
-            const warning = container.querySelector(
-                `[data-elt-warning="${groupName}"]`
-            );
+    function updateEltSummaryFromPlanner() {
+        const summary = document.getElementById('wes-elt-summary');
+        if (!summary) return;
+        const plan = calculateEltUpgradePackage(collectEltPlannerRows(), eltPropertyCache);
+        summary.innerHTML = `<br><div><b>Planned upgrade spend:</b> ${money(plan.upgradeCost)}</div><div><b>ELT savings:</b> ${money(plan.eltSavings)}</div>`;
+    }
 
-            if (!warning) continue;
+    function renderEltPropertyPlanner(properties = eltPropertyCache) {
+        const host = document.getElementById('wes-elt-property-plans');
+        const addButton = document.getElementById('wes-elt-add-property');
+        if (!host) return;
+        const supported = properties.filter(property => ELT_PROPERTY_KEY_BY_NAME[property.propertyName]);
+        if (!supported.length) {
+            host.innerHTML = `<div>${eltPropertyLoadError || 'No supported Private Island or Castle properties were returned by Torn.'}</div>`;
+            if (addButton) addButton.style.display = 'none';
+            updateEltSummaryFromPlanner();
+            return;
+        }
 
-            warning.style.display =
-                selected && lowerTierUpgrades.has(selected.dataset.upgradeId)
-                    ? ''
-                    : 'none';
+        const seenPropertyIds = new Set();
+        let plans = getEltPlanSettings()
+            .filter(plan => supported.some(property => property.id === plan.propertyId))
+            .filter(plan => {
+                if (seenPropertyIds.has(plan.propertyId)) return false;
+                seenPropertyIds.add(plan.propertyId);
+                return true;
+            });
+        if (!plans.length) plans = [{ propertyId: supported[0].id, selectedUpgradeIds: [] }];
+        const usedIds = new Set(plans.map(plan => plan.propertyId));
+
+        host.innerHTML = plans.map((plan, index) => {
+            const property = supported.find(item => item.id === plan.propertyId) || supported[0];
+            const selectedIds = plan.propertyId === property.id ? plan.selectedUpgradeIds : [];
+            const options = supported
+                .filter(item => item.id === property.id || !usedIds.has(item.id))
+                .map(item => `<option value="${item.id}" ${item.id === property.id ? 'selected' : ''}>${eltPropertyDisplayName(item)}</option>`)
+                .join('');
+            return `<div class="wes-elt-property-plan" data-plan-index="${index}" style="margin-bottom:12px;">
+                <div><b>Property ${index + 1}</b></div>
+                <select class="wes-elt-property-select">${options}</select>
+                ${plans.length > 1 ? '<button type="button" class="torn-btn wes-elt-remove-property">Remove</button>' : ''}
+                <div class="wes-elt-upgrade-controls">${buildEltUpgradeControls(property, selectedIds, index)}</div>
+            </div>`;
+        }).join('');
+
+        host.querySelectorAll('.wes-elt-upgrade-controls').forEach(updateEltUpgradeAdvisories);
+        if (addButton) {
+            addButton.style.display = supported.some(property => !usedIds.has(property.id)) ? '' : 'none';
+        }
+        updateEltSummaryFromPlanner();
+    }
+
+    async function refreshEltPropertyPlanner() {
+        const key = getAvailableApiKey();
+        const host = document.getElementById('wes-elt-property-plans');
+        if (!key) {
+            eltPropertyLoadError = 'Enter an API key with User → basic, properties permissions to load your properties.';
+            if (host) host.innerHTML = `<div>${eltPropertyLoadError}</div>`;
+            return;
+        }
+        if (host) host.innerHTML = '<div>Reading owned properties from Torn…</div>';
+        try {
+            const result = await readEltProperties(key);
+            eltPropertyCache = result.properties;
+            eltPropertyLoadError = '';
+            renderEltPropertyPlanner();
+        } catch (error) {
+            eltPropertyCache = [];
+            eltPropertyLoadError = `Property data unavailable (${String(error?.message || 'request failed')}).`;
+            renderEltPropertyPlanner();
         }
     }
+
     function parseCompactNumber(value) {
         const text = String(value)
             .trim()
@@ -1293,6 +1351,24 @@ ${entries.map(([id, upgrade]) => `
 
         return Number(match[1]) * multiplier;
     }
+    function getBankInvestmentLimit(job) {
+        const hasFatCat =
+            job?.type === 'company' &&
+            job?.type_id === 28 &&
+            job?.rating === 10;
+
+        return hasFatCat
+            ? 3_000_000_000
+            : 2_000_000_000;
+    }
+
+    const BANK_TERM_KEY_BY_DAYS = Object.freeze({
+        7: '1w',
+        14: '2w',
+        30: '1m',
+        60: '2m',
+        90: '3m'
+    });
 
     function num(v) { const n = Number(String(v).replace(/[,$\s]/g, '')); return Number.isFinite(n) ? n : 0; }
     function money(n) { if (n >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B'; if (n >= 1e6) return '$' + (n / 1e6).toFixed(1) + 'M'; return '$' + Math.round(n).toLocaleString(); }
@@ -1463,6 +1539,41 @@ ${entries.map(([id, upgrade]) => `
                 }))
             });
         });
+    }
+
+    async function readProspectiveBankRateEvidence(apiKey, duration) {
+        const termKey = BANK_TERM_KEY_BY_DAYS[Number(duration)];
+        if (!termKey) {
+            throw new Error(`Unsupported bank duration: ${duration} days.`);
+        }
+
+        const [rateResponse, meritResponse] = await Promise.all([
+            api(
+                `https://api.torn.com/torn/?selections=bank&key=${encodeURIComponent(apiKey)}`,
+                { label: 'Current bank rates', timeoutMs: API_TIMEOUTS.portfolio }
+            ),
+            api(
+                `https://api.torn.com/user/?selections=merits&key=${encodeURIComponent(apiKey)}`,
+                { label: 'Bank Interest merit', timeoutMs: API_TIMEOUTS.portfolio }
+            )
+        ]);
+
+        const baseApr = Number(rateResponse?.data?.bank?.[termKey]);
+        const meritLevel = Number(meritResponse?.data?.merits?.['Bank Interest']);
+
+        if (!(baseApr > 0) || !Number.isInteger(meritLevel) || meritLevel < 0 || meritLevel > 10) {
+            throw new Error('Current bank APR or Bank Interest merit evidence is unavailable.');
+        }
+
+        const aprBeforeTci = baseApr * (1 + meritLevel * 0.05);
+
+        return {
+            termKey,
+            duration: Number(duration),
+            baseApr,
+            meritLevel,
+            aprBeforeTci
+        };
     }
 
     function normalizePointListings(response) {
@@ -2066,12 +2177,38 @@ ${entries.map(([id, upgrade]) => `
     //
     // Portfolio comparison and rebalance recommendations are handled separately.
     // ============================================================================
+    function resolveTciPartialProtection(tciBankEvidence) {
+        let latched = localStorage.getItem(TCI_PARTIAL_PROTECTION_STORAGE) === 'yes';
+
+        if (tciBankEvidence) {
+            const daysToMaturity = Math.max(
+                0,
+                Math.ceil((tciBankEvidence.maturity * 1000 - Date.now()) / 86400000)
+            );
+
+            if (daysToMaturity <= 8) {
+                // The acquisition window has opened. Keep partial TCI protected even
+                // through the collect/reinvest gap when no active bank term is returned.
+                latched = true;
+                localStorage.setItem(TCI_PARTIAL_PROTECTION_STORAGE, 'yes');
+            } else if (latched) {
+                // A live bank term more than eight days from maturity is API evidence
+                // that the new investment has been made. Protection can end.
+                latched = false;
+                localStorage.removeItem(TCI_PARTIAL_PROTECTION_STORAGE);
+            }
+        }
+
+        return latched;
+    }
+
     function simulateLiquidation(
         deployableCapital,
         owned,
         byAcronym,
         strategicSaleLimits,
-        strategicTarget = ''
+        strategicTarget = '',
+        tciPartialProtectionActive = false
     ) {
 
         const liquidation = {
@@ -2084,12 +2221,21 @@ ${entries.map(([id, upgrade]) => `
             const metadata = getStockMetadata(acronym);
             const isStrategic = isStrategicStock(acronym);
 
-            // Never liquidate TCI through the generic stock optimizer. Its
-            // own bank-aware KEEP/SELL comparison is the sole authorization path.
-            // This is not a strategic protection: that comparison may sell TCI.
-            if (isDynamicIncomeStock(acronym)) return;
+            // TCI keeps exactly one completed benefit block in the dedicated bank-aware
+            // path. Before the block is complete, every share is ordinary capital
+            // outside the 8-day acquisition window and temporarily protected inside it.
+            // Shares above one completed TCI block are never needed for the bank benefit
+            // and remain ordinary rebalancing capital.
+            let dynamicProtectedShares = 0;
+            if (isDynamicIncomeStock(acronym)) {
+                const required = Number(getStockMetadata(acronym)?.required || 0);
+                if (required > 0) {
+                    if (shares >= required) dynamicProtectedShares = required;
+                    else if (tciPartialProtectionActive) dynamicProtectedShares = shares;
+                }
+            }
 
-            if (!isOptimizationEligible(acronym) && !isStrategic) {
+            if (!isOptimizationEligible(acronym) && !isStrategic && !isDynamicIncomeStock(acronym)) {
                 return;
             }
 
@@ -2098,7 +2244,7 @@ ${entries.map(([id, upgrade]) => `
             if (!stock) {
                 return;
             }
-            let liquidatableShares = shares;
+            let liquidatableShares = Math.max(0, shares - dynamicProtectedShares);
 
             if (acronym === strategicTarget) {
                 // Strategic Target protection:
@@ -2237,7 +2383,8 @@ ${entries.map(([id, upgrade]) => `
         owned,
         byAcronym,
         strategicSaleLimits,
-        strategicTarget = ''
+        strategicTarget = '',
+        tciPartialProtectionActive = false
     ) {
 
         const portfolio = {
@@ -2253,7 +2400,8 @@ ${entries.map(([id, upgrade]) => `
             portfolio.holdings,
             byAcronym,
             strategicSaleLimits,
-            strategicTarget
+            strategicTarget,
+            tciPartialProtectionActive
         );
 
         portfolio.cashRemaining = liquidation.totalCapital;
@@ -2325,7 +2473,8 @@ ${entries.map(([id, upgrade]) => `
         owned,
         byAcronym,
         strategicSaleLimits,
-        strategicTarget = ''
+        strategicTarget = '',
+        tciPartialProtectionActive = false
     ) {
         let feeCorrection = 0;
         let idealPortfolio = null;
@@ -2337,7 +2486,8 @@ ${entries.map(([id, upgrade]) => `
                 owned,
                 byAcronym,
                 strategicSaleLimits,
-                strategicTarget
+                strategicTarget,
+                tciPartialProtectionActive
             );
 
 
@@ -2617,6 +2767,8 @@ ${entries.map(([id, upgrade]) => `
         if (settingsPanel) {
             settingsPanel.style.display = 'none';
         }
+        const outputPanel = document.getElementById('wes-stock-output');
+        if (outputPanel) outputPanel.style.display = '';
         try {
             setAnalysisProgress('Retrieving live reward prices...', 1);
             const rewardValueReport = await refreshLiveDividendValues(key);
@@ -2640,45 +2792,97 @@ ${entries.map(([id, upgrade]) => `
                     onSlow: () => setAnalysisProgress('Still waiting for Torn portfolio evidence...')
                 }
             );
+            const jobResult = await api(
+                `https://api.torn.com/v2/user/job?key=${encodeURIComponent(key)}`,
+                {
+                    timeoutMs: API_TIMEOUTS.portfolio,
+                    label: 'Torn job'
+                }
+            );
 
-            // Read-only TCI evidence for the main advisor. A missing permission must
-            // never block the established optimizer or fabricate banking values.
+            let eltProperties = [];
+            let eltPropertyDiagnostic = null;
+            eltPropertyLoadError = '';
+            try {
+                const propertyResult = await readEltProperties(key);
+                eltProperties = propertyResult.properties;
+                eltPropertyCache = propertyResult.properties;
+                eltPropertyDiagnostic = propertyResult.diagnostics || [];
+            } catch (error) {
+                eltPropertyLoadError = `Property data unavailable (${String(error?.message || 'request failed')}).`;
+            }
+
+            // Prospective TCI evidence only. Current bank principal and maturity tell
+            // The Brain how much can roll into the next deposit and when; current
+            // bank rates and current merits value that NEXT deposit. Historical
+            // profit and historical TCI activation are intentionally ignored.
             let tciBankEvidence = null;
             let tciBankError = '';
             try {
                 const tciMoneyResponse = await api(
                     `https://api.torn.com/v2/user/money?key=${encodeURIComponent(key)}`,
-                    { label: 'TCI decision bank evidence', timeoutMs: 10000 }
+                    { label: 'TCI next-bank evidence', timeoutMs: 10000 }
                 );
                 const bank = tciMoneyResponse?.data?.money?.city_bank;
-                if (bank && [bank.amount, bank.profit, bank.duration, bank.invested_at, bank.until]
-                    .every(v => Number.isFinite(Number(v))) && Number(bank.amount) > 0 &&
-                    Number(bank.duration) > 0 && Number(bank.invested_at) > 0 && Number(bank.until) > Number(bank.invested_at)) {
-                    tciBankEvidence = {
-                        profit: Number(bank.profit),
-                        duration: Number(bank.duration),
-                        investedAt: Number(bank.invested_at),
-                        maturity: Number(bank.until)
-                    };
-                    const savedStart = localStorage.getItem(TCI_BANK_INVESTMENT_STORAGE);
-                    if (savedStart && savedStart !== String(tciBankEvidence.investedAt)) {
-                        // Invalidate the stale yes/no, just as Read Bank Investment does.
-                        localStorage.removeItem(TCI_BANK_ACTIVE_STORAGE);
-                    }
-                    localStorage.setItem(TCI_BANK_INVESTMENT_STORAGE, String(tciBankEvidence.investedAt));
-                } else {
-                    tciBankError = 'A valid active bank investment was not returned.';
-                }
-            } catch (e) {
-                tciBankError = 'Bank evidence unavailable; verify User → money permission.';
-            }
+                const amount = Number(bank?.amount);
+                const duration = Number(bank?.duration);
+                const maturity = Number(bank?.until);
 
+                if (!(amount > 0) || !(duration > 0) || !Number.isFinite(maturity)) {
+                    throw new Error('A valid current bank principal, term and maturity were not returned.');
+                }
+
+                const rateEvidence = await readProspectiveBankRateEvidence(key, duration);
+                tciBankEvidence = {
+                    amount,
+                    duration,
+                    maturity,
+                    ...rateEvidence
+                };
+            } catch (e) {
+                tciBankError = `Next-bank evidence unavailable (${String(e?.message || 'request failed')}).`;
+            }
+            console.log(
+                'The Brain — TCI Bank Evidence',
+                tciBankEvidence
+            );
             const marketRaw = marketResult.data;
             const userRaw = portfolioResult.data;
+            const job = jobResult?.data?.job || null;
+
+            console.log(
+                'The Brain — Job Evidence',
+                job
+            );
+            console.log(
+                'The Brain — Bank Investment Limit',
+                getBankInvestmentLimit(job)
+            );
+            const modeledBankPrincipal = tciBankEvidence
+                ? Math.min(
+                    tciBankEvidence.amount + liquidCash,
+                    getBankInvestmentLimit(job)
+                )
+                : null;
+
+            console.log(
+                'The Brain — Modeled Next Bank Principal',
+                modeledBankPrincipal
+            );
+            const tciDaysToMaturity = tciBankEvidence
+                ? Math.max(0, Math.ceil((tciBankEvidence.maturity * 1000 - Date.now()) / 86400000))
+                : null;
+            const tciPartialProtectionActive = resolveTciPartialProtection(tciBankEvidence);
+            console.log('The Brain — Partial TCI Protection', {
+                active: tciPartialProtectionActive,
+                daysToMaturity: tciDaysToMaturity,
+                latchedUntilNewBankInvestment: tciPartialProtectionActive
+            });
             const apiDiagnostics = [
                 ...(rewardValueReport.diagnostics || []),
                 marketResult.diagnostic,
-                portfolioResult.diagnostic
+                portfolioResult.diagnostic,
+                ...(Array.isArray(eltPropertyDiagnostic) ? eltPropertyDiagnostic : [])
             ];
 
             setAnalysisProgress('Validating the evidence...', 4);
@@ -2698,7 +2902,8 @@ ${entries.map(([id, upgrade]) => `
                 owned,
                 byAcronym,
                 strategicSaleLimits,
-                strategicTarget
+                strategicTarget,
+                tciPartialProtectionActive
             );
 
             const preliminaryCapital = preliminaryLiquidation.totalCapital;
@@ -2754,7 +2959,8 @@ ${entries.map(([id, upgrade]) => `
                 owned,
                 byAcronym,
                 strategicSaleLimits,
-                strategicTarget
+                strategicTarget,
+                tciPartialProtectionActive
             );
             // Advisory only — compare the protected portfolio with a fully
             // ROI-optimized portfolio where every strategic holding may be sold.
@@ -2783,7 +2989,8 @@ ${entries.map(([id, upgrade]) => `
                         owned,
                         byAcronym,
                         allStrategicSaleLimits,
-                        ''
+                        '',
+                        tciPartialProtectionActive
                     )
                     : null;
 
@@ -2852,7 +3059,8 @@ ${entries.map(([id, upgrade]) => `
                     owned,
                     byAcronym,
                     unconstrainedSaleLimits,
-                    ''
+                    '',
+                    tciPartialProtectionActive
                 )
                 : null;
 
@@ -3235,11 +3443,7 @@ Annual improvement:
                     <b>${money(bestOverall.cost)}</b><br>
 
                     Expected ROI:
-<b>${pct(bestOverall.roi)}</b><br><br>
-
-Current portfolio income:
-<b>${money(currentDailyIncome)}</b>/day
-(${money(currentObjectiveAnnualIncome)}/year)
+<b>${pct(bestOverall.roi)}</b>
                 </div>
             </details>
         </div>
@@ -3247,37 +3451,6 @@ Current portfolio income:
             }
 
 
-            let advisorMode = '🟢 KEEP SAVING';
-            let advisorModeColor = '#9CBE64';
-
-            switch (brainDecision.state) {
-
-                case BrainState.REBALANCE_RECOMMENDATION:
-                    advisorMode = '🟠 REBALANCE RECOMMENDED';
-                    advisorModeColor = '#ff9800';
-                    break;
-
-                case BrainState.BUY_RECOMMENDATION:
-                    advisorMode = '🟢 BUY RECOMMENDED';
-                    advisorModeColor = '#9CBE64';
-                    break;
-
-                case BrainState.ERROR:
-                    advisorMode = '🔴 ACCURATE RECOMMENDATION UNAVAILABLE';
-                    advisorModeColor = '#ff7777';
-                    break;
-
-                case BrainState.KEEP_SAVING:
-                default:
-                    advisorMode = '🟢 KEEP SAVING';
-                    advisorModeColor = '#9CBE64';
-                    break;
-            }
-            const headerMode = document.getElementById('wes-stock-header-mode');
-            if (headerMode) {
-                headerMode.innerHTML = advisorMode;
-                headerMode.style.color = advisorModeColor;
-            }
 
             switch (brainDecision.action) {
                 case 'BUY':
@@ -3358,11 +3531,10 @@ Current portfolio income:
                 : '';
             // ELT live funding review — read only.
             // Uses the same verified temporary-benefit funding engine as TCI.
-            const liveEltSettings = getEltUpgradeSettings();
-
-            const liveEltPlan = calculateEltUpgradePlan(
-                liveEltSettings.propertyKey,
-                liveEltSettings.selectedUpgradeIds
+            const liveEltSettings = getEltPlanSettings();
+            const liveEltPlan = calculateEltUpgradePackage(
+                liveEltSettings,
+                eltProperties
             );
 
             const eltSharesHeld = Number(owned.ELT || 0);
@@ -3446,12 +3618,11 @@ Current portfolio income:
             let eltDecisionWhy = '';
 
             if (liveEltPlan.eltSavings > 0) {
-                const plannedUpgradeText =
-                    liveEltPlan.selectedUpgrades.length
-                        ? liveEltPlan.selectedUpgrades
-                            .map(upgrade => upgrade.label)
-                            .join('; ')
-                        : 'None';
+                const plannedUpgradeText = liveEltPlan.properties.length
+                    ? liveEltPlan.properties.map(property =>
+                        `${property.propertyLabel}: ${property.selectedUpgrades.map(upgrade => upgrade.label).join('; ')}`
+                    ).join('<br>')
+                    : 'None';
 
                 const eltRequiredShares = STOCKS.ELT.required;
                 const ownsCompleteEltBlock =
@@ -3463,8 +3634,7 @@ Current portfolio income:
                 <summary>ELT — Why? (read-only decision review)</summary>
                 <div>
                     <b>PLANNED UPGRADES DETECTED</b><br>
-                    Property: ${liveEltPlan.propertyLabel}<br>
-                    Planned upgrades: ${plannedUpgradeText}<br>
+                    Planned property upgrades:<br>${plannedUpgradeText}<br>
                     Planned upgrade spend:
                     <b>${money(liveEltPlan.upgradeCost)}</b><br>
                     ELT savings:
@@ -3485,8 +3655,7 @@ Current portfolio income:
                 <summary>ELT — Why? (read-only decision review)</summary>
                 <div>
                     <b>REVIEW UNAVAILABLE</b><br>
-                    Property: ${liveEltPlan.propertyLabel}<br>
-                    Planned upgrades: ${plannedUpgradeText}<br>
+                    Planned property upgrades:<br>${plannedUpgradeText}<br>
                     Planned upgrade spend:
                     <b>${money(liveEltPlan.upgradeCost)}</b><br>
                     ELT savings:
@@ -3504,8 +3673,7 @@ Current portfolio income:
                 <summary>ELT — Why? (read-only decision review)</summary>
                 <div>
                     <b>NO RESTORABLE FUNDING PLAN</b><br>
-                    Property: ${liveEltPlan.propertyLabel}<br>
-                    Planned upgrades: ${plannedUpgradeText}<br>
+                    Planned property upgrades:<br>${plannedUpgradeText}<br>
                     Planned upgrade spend:
                     <b>${money(liveEltPlan.upgradeCost)}</b><br>
                     ELT savings:
@@ -3553,8 +3721,7 @@ Current portfolio income:
                             : 'NOT FAVORABLE — CHURN COST EXCEEDS ELT SAVINGS'
                         }</b><br>
 
-                    Property: ${liveEltPlan.propertyLabel}<br>
-                    Planned upgrades: ${plannedUpgradeText}<br>
+                    Planned property upgrades:<br>${plannedUpgradeText}<br>
                     Planned upgrade spend:
                     <b>${money(liveEltPlan.upgradeCost)}</b><br>
                     ELT savings:
@@ -3671,8 +3838,8 @@ Current portfolio income:
                         'ELT is recommended for this planned upgrade package.'
                     )
             }
-            // TCI shares participate in *explanations* only. No mutation of the
-            // optimizer's strategic limits or its BUY / SELL calculations.
+            // Completed TCI stays in the dedicated bank-aware review. Partial TCI
+            // participates in ordinary rebalancing outside the protected bank window.
             const tciSharesHeld = Number(owned.TCI || 0);
             const tciPrice = Number(byAcronym.TCI?.price);
             let tciDecisionWhy = '';
@@ -3682,54 +3849,22 @@ Current portfolio income:
                 const required = STOCKS.TCI.required;
                 const blockValue = required * tciPrice;
                 const ownsBlock = tciSharesHeld >= required;
-                const answer = localStorage.getItem(TCI_BANK_ACTIVE_STORAGE) || '';
-                const daysLeft = Math.max(0, Math.ceil((tciBankEvidence.maturity * 1000 - Date.now()) / 86400000));
-                const termBonus = answer === 'no' ? tciBankEvidence.profit * 0.1
-                    : answer === 'yes' ? tciBankEvidence.profit / 11 : null;
-                const annualBonus = termBonus === null ? null : termBonus * 365 / tciBankEvidence.duration;
+                const exactDaysLeft = Math.max(0, (tciBankEvidence.maturity * 1000 - Date.now()) / 86400000);
+                const daysLeft = Math.ceil(exactDaysLeft);
+                const annualBonus = Number.isFinite(modeledBankPrincipal)
+                    ? modeledBankPrincipal * (tciBankEvidence.aprBeforeTci / 100) * 0.10
+                    : null;
+                const termBonus = annualBonus === null
+                    ? null
+                    : annualBonus * tciBankEvidence.duration / 365;
                 const annualRoi = annualBonus === null ? null : annualBonus / blockValue;
-                const replacement = opportunities.find(o => o.acronym !== 'TCI' &&
-                    Number.isFinite(o.roi) && o.roi >= 0);
-                const replacementText = replacement
-                    ? `${replacement.acronym}: ${pct(replacement.roi)} estimated annual ROI (subject to completing its block)`
-                    : 'No measurable replacement opportunity verified';
-
-                // Shadow rebalancing uses the SAME pure evaluator as Alt-click tests.
-                const saleReview = evaluateOwnedTciSale({
-                    shares: tciSharesHeld, required, blockValue, annualBonus, liquidCash, opportunities
-                });
                 const integratedTciReview = ownsBlock ? evaluateTciIntegratedPortfolio({
                     owned, liquidCash, byAcronym, strategicSaleLimits, strategicTarget,
-                    annualBonus, bankDaysLeft: daysLeft
+                    annualBonus, bankDaysLeft: exactDaysLeft
                 }) : { status: 'NOT_ONE_BLOCK' };
-                const integratedGate = assessTciRebalanceGate(integratedTciReview);
                 liveTciReview = integratedTciReview;
-                const integratedWhy = integratedTciReview.status === 'REVIEW_SELL'
-                    ? `Complete-portfolio review: potential ${money(integratedTciReview.improvement)} annualized advantage after comparing all eligible holdings, including TCI's bank-income opportunity cost. Estimated TCI sale fee: ${money(integratedTciReview.fee)}. This is not an actionable trade recommendation.`
-                    : integratedTciReview.status === 'HOLD'
-                        ? `Complete-portfolio review: HOLD; selling TCI does not improve modeled annual income (${money(integratedTciReview.improvement)} difference).`
-                        : integratedTciReview.status === 'BANK_WINDOW_PROTECTED'
-                            ? 'Complete-portfolio review: next bank investment is too close to maturity to suggest disrupting TCI activation.'
-
-                            : integratedTciReview.status === 'MISSING_EVIDENCE'
-                                ? 'Complete-portfolio review unavailable: required pricing or investment evidence is missing.'
-                                : integratedTciReview.status === 'UNFUNDED'
-                                    ? 'Complete-portfolio review: replacement transactions cannot be funded safely.'
-                                    : 'Complete-portfolio review not applicable unless exactly one full TCI block is held.';
-                const rebalanceVerdict = saleReview.status === 'NOT_OWNED'
-                    ? 'TCI sale comparison not applicable — no complete block held.'
-                    : saleReview.status === 'UNKNOWN_BONUS'
-                        ? 'Cannot compare TCI for sale until its bank bonus is known.'
-                        : saleReview.status === 'NO_REPLACEMENT'
-                            ? 'No complete replacement block fundable from one TCI sale plus entered cash.'
-                            : `${saleReview.replacement.acronym} is fundable at ${money(saleReview.replacement.cost)} from ${money(saleReview.saleCash)} net TCI sale proceeds plus ${money(liquidCash)} entered cash. Gross annual-income difference vs TCI: ${saleReview.improvement >= 0 ? '+' : ''}${money(saleReview.improvement)}; TCI sale fee: ${money(saleReview.saleFee)}. ${saleReview.status === 'REVIEW_SELL' ? 'Potential review candidate, NOT a trade recommendation.' : 'No gross income advantage established.'} Payout timing, investment eligibility and post-sale portfolio changes remain to be verified.`;
-                const lockedText = answer === 'yes'
-                    ? 'TCI bonus was active when this term began; its value is already included in bank profit.'
-                    : answer === 'no'
-                        ? 'TCI was not active when this term began; its value is hypothetical for a future comparable term.'
-                        : 'TCI activation at the start of this term is unknown; dollar benefit cannot be safely estimated.';
                 const tciWindowState = tciWindowDecision(
-                    daysLeft,
+                    exactDaysLeft,
                     ownsBlock
                 );
                 let tciFundingReview = null;
@@ -3767,6 +3902,42 @@ Current portfolio income:
                         unknown: fundingCandidates.unknown
                     };
                 }
+                // Read-only 8-day what-if. This never changes the live gate or recommendation.
+                // It answers: what would the churn economics look like if the current bank
+                // were eight days from maturity, using the same prospective TCI valuation?
+                let hypotheticalTciFundingReview = null;
+                if (!ownsBlock && termBonus !== null) {
+                    const hypotheticalCandidates =
+                        buildTemporaryBenefitFundingCandidates({
+                            owned,
+                            byAcronym,
+                            v2BonusBySymbol
+                        });
+
+                    const hypotheticalSharesNeeded =
+                        Math.max(0, required - tciSharesHeld);
+
+                    const hypotheticalCost =
+                        hypotheticalSharesNeeded * tciPrice;
+
+                    const hypotheticalResults = evaluateTemporaryBenefitFunding({
+                        eligible: hypotheticalCandidates.eligible,
+                        cash: liquidCash,
+                        tciCost: hypotheticalCost,
+                        bonus: termBonus,
+                        duration: tciBankEvidence.duration,
+                        daysToMaturity: 8,
+                        tciSaleValue: blockValue
+                    });
+
+                    hypotheticalTciFundingReview = {
+                        results: hypotheticalResults,
+                        outcome: tciFundingOutcome(hypotheticalResults),
+                        unknown: hypotheticalCandidates.unknown,
+                        tciCost: hypotheticalCost
+                    };
+                }
+
                 const liveTciBuyAuthorized = authorizeLiveTciBuy(
                     tciWindowState,
                     tciFundingReview
@@ -3804,10 +3975,30 @@ Current portfolio income:
                             : tciFundingReview.outcome === 'UNPROFITABLE'
                                 ? 'TCI acquisition can be modeled, but the churn cost exceeds the bank benefit.'
                                 : 'TCI acquisition could not be fully funded from the verified candidates.';
+                const hypotheticalChurnText = (() => {
+                    if (!hypotheticalTciFundingReview) return '';
+                    const best = hypotheticalTciFundingReview.results?.[0] || null;
+                    if (!best) {
+                        return `<details><summary>Hypothetical churn — 8-day window</summary>
+                            <div><b>TEST ONLY — no fully funded TCI churn found.</b><br>
+                            Uses current holdings, current prices, the prospective ${money(termBonus)} next-term TCI benefit, and a simulated bank maturity eight days away. No settings, holdings, or live recommendation are changed.</div>
+                        </details>`;
+                    }
+                    const funding = best.picked.length
+                        ? best.picked.map(entry => `${entry.shares.toLocaleString('en-US')} ${entry.symbol}`).join('; ')
+                        : 'available cash only';
+                    const verdict = best.net > 0
+                        ? `Potential modeled advantage: +${money(best.net)}`
+                        : `Modeled result: ${money(best.net)}`;
+                    return `<details><summary>Hypothetical churn — 8-day window</summary>
+                        <div><b>TEST ONLY — ${verdict}.</b><br>
+                        Funding: ${funding}. Buy TCI for approximately ${money(hypotheticalTciFundingReview.tciCost)}.<br>
+                        Prospective TCI bank benefit: ${money(termBonus)}. Interrupted stock benefits: ${money(best.lostBenefits)}. Selling fees: ${money(best.fees)}.<br>
+                        This simulates the current bank being eight days from maturity. It does not change the live WAIT decision, saved settings, or Torn holdings.</div>
+                    </details>`;
+                })();
                 const decision = ownsBlock
-                    ? (answer === ''
-                        ? 'REVIEW — bank-bonus status unconfirmed'
-                        : 'REVIEW SELL vs HOLD — do not trade yet')
+                    ? 'REVIEW SELL vs HOLD — do not trade yet'
                     : liveTciBuyAuthorized
                         ? 'BUY / CHURN AUTHORIZED — live funding gate passed'
                         : tciWindowState === 'WAIT'
@@ -3815,10 +4006,6 @@ Current portfolio income:
                             : tciWindowState === 'TOO_LATE'
                                 ? 'WAIT — insufficient confirmed activation time'
                                 : 'REVIEW BUY vs HOLD — verify timing first';
-                const comparison = annualRoi === null ? 'No reliable ROI comparison without Yes/No banking confirmation.'
-                    : replacement && replacement.roi > annualRoi
-                        ? 'A higher-ROI candidate exists, but a financed replacement purchase, timing and benefits forfeited have NOT been verified.'
-                        : 'No higher-ROI candidate established by the current opportunity list; this is not proof that keeping TCI is optimal.';
                 tciDecisionWhy = `
                     <details>
                         <summary>TCI — Why? (read-only decision review)</summary>
@@ -3826,14 +4013,12 @@ Current portfolio income:
                             <b>${decision}</b><br>
                             ${ownsBlock ? `Held: ${tciSharesHeld.toLocaleString('en-US')} shares; complete block value: ${money(blockValue)}; potential block sale proceeds after 0.1% fee: ${money(blockValue * (1 - STOCK_SALE_FEE_RATE))}.<br>`
                         : `TCI not held as a complete block; cost to buy: ${money(blockValue)}.<br>`}
-                            Bank maturity: ${daysLeft} day(s);acquisition churn only inside the 8-day window, with at least 7 days for activation.<br>
-                            ${lockedText}<br>
-                            ${termBonus === null ? 'Comparable term bonus: unknown' : `Comparable term bonus: ${money(termBonus)}; gross annual equivalent: ${money(annualBonus)}; block ROI: ${pct(annualRoi)}`}<br>
-                            Best measurable non-TCI opportunity: ${replacementText}. ${comparison}<br>
-                            <b>TCI — Rebalancing candidate:</b> ${rebalanceVerdict}<br>
-                            <b>Portfolio-wide comparison:</b> ${integratedWhy} ${integratedGate === 'REVIEW_SELL_ONLY' ? 'Trade gate: REVIEW ONLY — normal REBALANCE instructions are unchanged.' : ''}<br>
+                            Bank maturity: ${daysLeft} day(s); acquisition churn only inside the 8-day window, with at least 7 days for activation.<br>
+                            Modeled next bank principal: ${Number.isFinite(modeledBankPrincipal) ? money(modeledBankPrincipal) : 'unknown'}; current ${tciBankEvidence.duration}-day base APR: ${tciBankEvidence.baseApr.toFixed(2)}%; Bank Interest merits: ${tciBankEvidence.meritLevel}/10; modeled APR before TCI: ${tciBankEvidence.aprBeforeTci.toFixed(2)}%.<br>
+                            ${termBonus === null ? 'Next-term TCI bonus: unknown' : `Next-term TCI bonus: ${money(termBonus)}; gross annual equivalent: ${money(annualBonus)}; block ROI: ${pct(annualRoi)}`}<br>
                             ${tciFundingText ? `<b>Acquisition review:</b> ${tciFundingText}<br>` : ''}
-                            <b>Next investment:</b> ${termBonus === null ? 'Potential TCI bonus cannot be estimated until bank-bonus status is confirmed.' : `A comparable new bank term could add approximately ${money(termBonus)} in interest with TCI active.`} Funding costs and interrupted stock benefits will be evaluated within the eight-day acquisition window. This bonus is payable at the new term’s maturity, not immediately available cash.<br>
+                            ${hypotheticalChurnText}
+                            <b>Next investment:</b> ${termBonus === null ? 'Potential TCI bonus cannot be estimated from current rate evidence.' : `At current rates, the modeled next bank term could add approximately ${money(termBonus)} in interest from TCI.`} Funding costs and interrupted stock benefits will be evaluated within the eight-day acquisition window. This bonus is payable at the new term’s maturity, not immediately available cash.<br>
                             ${liveTciBuyAuthorized
                         ? 'TCI acquisition has passed the live recommendation gate. Strategic Holdings controls are unchanged.'
                         : 'TCI trade evaluations remain read-only. Strategic Holdings controls and ordinary recommendations are unchanged.'}
@@ -3876,12 +4061,16 @@ Current portfolio income:
         <details>
             <summary>Why?</summary>
             <div>
-                The bank note is inside the 8–7 day TCI acquisition window.<br>
+                Your bank investment is inside the 8–7 day TCI acquisition window.<br>
                 The verified funding plan passed the live acquisition gate.<br>
                 Modeled net advantage after sale fees and interrupted payouts:
                 <b>${money(liveTciBuyPlan.netAdvantage)}</b>.
             </div>
         </details>`;
+                tciDecisionWhy = tciDecisionWhy.replace(
+                    'TCI — Why? (read-only decision review)',
+                    'TCI — Why?'
+                );
             }
 
             if (liveTciReview && authorizeLiveTciSale(
@@ -3903,11 +4092,13 @@ Current portfolio income:
                     Total proposed purchases: ${money(liveTciReview.purchaseCost)}.<br>
                     Remaining cash: ${money(liveTciReview.remainingCash)}.<br>
                     Bank maturity is more than eight days away. Market prices may move before trades.</div></details>`;
-                const h = document.getElementById('wes-stock-header-mode');
-                if (h) { h.textContent = '🟠 REBALANCE RECOMMENDED'; h.style.color = '#ff9800'; }
-                // Re-label the specialist disclosure so no contradictory read-only claim remains.
-                tciDecisionWhy = tciDecisionWhy.replace('TCI — Why? (read-only decision review)', 'TCI — Why?').replace('TCI trade evaluations remain read-only. Strategic Holdings controls and ordinary recommendations are unchanged.', 'TCI has passed the live portfolio rebalancing gate. Strategic Holdings controls are unchanged.');
+                // Re-label the specialist disclosure so it matches the authorized action.
+                tciDecisionWhy = tciDecisionWhy
+                    .replace('TCI — Why? (read-only decision review)', 'TCI — Why?')
+                    .replace('REVIEW SELL vs HOLD — do not trade yet', 'REBALANCE AUTHORIZED — live portfolio gate passed')
+                    .replace('TCI trade evaluations remain read-only. Strategic Holdings controls and ordinary recommendations are unchanged.', 'TCI has passed the live portfolio rebalancing gate. Strategic Holdings controls are unchanged.');
             }
+
 
             let html = `
     ${advisorWidget}
@@ -4013,6 +4204,7 @@ Current portfolio income:
                     break;
 
                 case 'REBALANCE':
+                case 'CHURN':
                     adviceColor = '#ff9800';
                     break;
 
@@ -4028,8 +4220,10 @@ Current portfolio income:
 <div style="color:${adviceColor};">
     ${'\u{1F9E0}'} ${brainDecision.title}
 </div>
+<div>
+    Portfolio income: ${money(currentDailyIncome)}/day · ${money(currentObjectiveAnnualIncome)}/year
+</div>
 `;
-
             }
 
         } catch (error) {
@@ -4296,10 +4490,10 @@ ${createBrainHeader()}
                         Your API key is stored locally and is never shared.
                         Supports Limited or Custom API keys.
                         Custom key permissions:
-                        • User → stocks
-                        • Market → pointsmarket
-                        • Torn → stocks, items, bank<br>
-                        • User → money
+• Sensitive data → unchecked
+• User → basic, job, properties, merits, money, stocks
+• Market → pointsmarket
+• Torn → items, stocks, bank
                     </div>
                             <input id="wes-stock-cash"
                                 type="text"
@@ -4338,44 +4532,18 @@ ${createBrainHeader()}
                                     <br>
 
                                     <div id="wes-elt-settings">
+    <div><b>ELT — Planned Property Upgrades</b></div>
     <div>
-    <b>ELT — Planned Property Upgrades</b>
-</div>
-
-    <div>
-    Choose the property you plan to upgrade. The Brain will later compare
-    ELT savings against the real cost of temporarily churning stock benefits.
-</div>
-
-    <select id="wes-elt-property">
-        <option value="PI">Private Island</option>
-        <option value="CASTLE">Castle</option>
-    </select>
-    <div id="wes-elt-upgrade-controls"></div>
+        The Brain reads your supported Private Islands and Castles and their installed upgrades from Torn.
+        Select only the upgrades you already intend to buy; add more properties
+        when one upgrade session will cover several homes.
+    </div>
+    <div id="wes-elt-property-plans">Reading owned properties from Torn…</div>
+    <button type="button" class="torn-btn" id="wes-elt-add-property">+ Add another property</button>
     <div id="wes-elt-summary"></div>
 </div>
 
 <br>
-
-                                    <div>
-    <label for="wes-tci-active-at-start">
-        <b>TCI — Current Bank Investment</b>
-    </label>
-
-    <div>
-        Was the TCI 10% interest benefit already active when you started your current bank investment?
-    </div>
-
-    <select id="wes-tci-active-at-start">
-        <option value="">Not specified</option>
-        <option value="yes">Yes — bonus included</option>
-        <option value="no">No — bonus not included</option>
-    </select>
-
-    <div>
-        Saved for future bank valuation. This setting does not yet affect portfolio recommendations.
-    </div>
-</div>
 
                                     <div style="display:none;">
                                         <div>Bank Intelligence — TCI ROI</div>
@@ -4442,78 +4610,62 @@ ${createBrainHeader()}
         const savedKey = localStorage.getItem(KEY_STORAGE) || '';
         if (savedCash) cashInput.value = Number(savedCash).toLocaleString('en-US');
         if (savedKey) keyInput.value = savedKey;
-        const tciSetting = localStorage.getItem(TCI_BANK_ACTIVE_STORAGE) || '';
-        if (['yes', 'no'].includes(tciSetting)) {
-            document.getElementById('wes-tci-active-at-start').value = tciSetting;
-        }
-        const eltSettings = getEltUpgradeSettings();
-        const eltPropertySelect =
-            document.getElementById('wes-elt-property');
-        const eltUpgradeControls = document.getElementById('wes-elt-upgrade-controls');
+        const eltPlannerHost = document.getElementById('wes-elt-property-plans');
+        const eltAddPropertyButton = document.getElementById('wes-elt-add-property');
 
-        if (eltUpgradeControls) {
-            eltUpgradeControls.innerHTML = buildEltUpgradeControls(
-                eltSettings.propertyKey,
-                eltSettings.selectedUpgradeIds
-            );
-
-            updateEltUpgradeAdvisories(eltUpgradeControls);
-            updateEltSummary(
-                eltSettings.propertyKey,
-                eltSettings.selectedUpgradeIds
-            );
-
-            eltUpgradeControls.addEventListener('change', () => {
-                updateEltUpgradeAdvisories(eltUpgradeControls);
-
-                const selectedUpgradeIds = [
-                    ...eltUpgradeControls.querySelectorAll('.wes-elt-upgrade:checked')
-                ]
-                    .map(input => input.dataset.upgradeId)
-                    .filter(Boolean);
-
-                saveEltUpgradeSettings(
-                    eltPropertySelect.value,
-                    selectedUpgradeIds
-                );
-
-                updateEltSummary(
-                    eltPropertySelect.value,
-                    selectedUpgradeIds
-                );
-            });
-        }
-
-        if (eltPropertySelect) {
-            eltPropertySelect.value = eltSettings.propertyKey;
-
-            eltPropertySelect.addEventListener('change', () => {
-                saveEltUpgradeSettings(
-                    eltPropertySelect.value,
-                    []
-                );
-
-                if (eltUpgradeControls) {
-                    eltUpgradeControls.innerHTML = buildEltUpgradeControls(
-                        eltPropertySelect.value,
-                        []
+        eltPlannerHost?.addEventListener('change', event => {
+            const row = event.target.closest('.wes-elt-property-plan');
+            if (!row) return;
+            if (event.target.classList.contains('wes-elt-property-select')) {
+                const propertyId = Number(event.target.value);
+                const property = eltPropertyCache.find(item => item.id === propertyId);
+                const controls = row.querySelector('.wes-elt-upgrade-controls');
+                if (controls) {
+                    controls.innerHTML = buildEltUpgradeControls(
+                        property,
+                        [],
+                        Number(row.dataset.planIndex || 0)
                     );
-
-                    updateEltUpgradeAdvisories(eltUpgradeControls);
-                    updateEltSummary(
-                        eltPropertySelect.value,
-                        []
-                    );
+                    updateEltUpgradeAdvisories(controls);
                 }
-            });
-        }
+            } else if (event.target.classList.contains('wes-elt-upgrade')) {
+                updateEltUpgradeAdvisories(row.querySelector('.wes-elt-upgrade-controls'));
+            }
+            saveEltPlanSettings(collectEltPlannerRows());
+            updateEltSummaryFromPlanner();
+            renderEltPropertyPlanner();
+        });
 
-        // Read-only bank intelligence. The saved answer is scoped to a specific investment start.
+        eltPlannerHost?.addEventListener('click', event => {
+            const removeButton = event.target.closest('.wes-elt-remove-property');
+            if (!removeButton) return;
+            const row = removeButton.closest('.wes-elt-property-plan');
+            const removeIndex = Number(row?.dataset.planIndex);
+            const plans = collectEltPlannerRows();
+            if (Number.isInteger(removeIndex)) plans.splice(removeIndex, 1);
+            saveEltPlanSettings(plans);
+            renderEltPropertyPlanner();
+        });
+
+        eltAddPropertyButton?.addEventListener('click', () => {
+            const plans = collectEltPlannerRows();
+            const used = new Set(plans.map(plan => plan.propertyId));
+            const nextProperty = eltPropertyCache.find(property =>
+                ELT_PROPERTY_KEY_BY_NAME[property.propertyName] && !used.has(property.id)
+            );
+            if (!nextProperty) return;
+            plans.push({ propertyId: nextProperty.id, selectedUpgradeIds: [] });
+            saveEltPlanSettings(plans);
+            renderEltPropertyPlanner();
+        });
+
+        refreshEltPropertyPlanner();
+
+        // Read-only prospective bank intelligence.
         const bankResult = document.getElementById('wes-bank-result');
         const bankFetchButton = document.getElementById('wes-bank-fetch');
         const formatBankMoney = n => '$' + Math.round(n).toLocaleString('en-US');
         const bankDate = seconds => new Date(seconds * 1000).toLocaleString();
-        const bankAnswer = document.getElementById('wes-tci-active-at-start');
         const escapeBankText = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 
@@ -4903,7 +5055,7 @@ ${createBrainHeader()}
                 liveFixture.bankDaysLeft === 30);
             // v6.3.21: Three isolated, realistic scenarios through production
             // evaluation functions. Synthetic inputs are local to this call.
-            // Neither the live portfolio nor the saved bank answer is modified.
+            // Neither the live portfolio nor saved settings are modified.
             const syntheticOwned = { ...liveFixture.owned };
             const syntheticCash = liveFixture.liquidCash;
             const syntheticMaturity = liveFixture.bankDaysLeft;
@@ -5284,17 +5436,13 @@ ${createBrainHeader()}
                 if (windowDecision === 'OWNED_REVIEW') {
                     const heldValue = (owned.TCI || 0) * Number(byAcronym.TCI?.price || 0);
                     const netProceeds = heldValue * (1 - STOCK_SALE_FEE_RATE);
-                    const currentBonusLocked = localStorage.getItem(TCI_BANK_ACTIVE_STORAGE) === 'yes';
-                    const currentBonusText = currentBonusLocked
-                        ? "Your saved answer says TCI was active at this term's start; its bonus is already reflected in projected bank profit."
-                        : "Your saved answer says TCI was NOT active at this term's start; do not attribute current-term profit to this stock.";
                     churnResult.innerHTML = `
                       ${simulationBanner}${collectBeforeSale}
                       <div><b>TCI owned — SELL evaluation (read only)</b></div>
                       <div>Shares held: ${(owned.TCI || 0).toLocaleString('en-US')} · gross value: ${formatBankMoney(heldValue)}</div>
                       <div>Estimated sale proceeds after 0.1% fee: ${formatBankMoney(netProceeds)}</div>
                       <details><summary><b>Why?</b></summary>
-                        <div>${churnEsc(currentBonusText)} Estimated bonus for one comparable future term: ${formatBankMoney(bonus)}. Annualized gross benefit against block value: ${(bonus * 365 / duration / heldValue * 100).toFixed(2)}%. Selling frees capital, but The Brain has NOT confirmed a superior purchase, repurchase timing, or a safe bank reactivation date. A sale can lose the next term’s 10% bank bonus. This is a review candidate, not a SELL instruction.</div>
+                        <div>Prospective valuation only: estimated TCI bonus for the next modeled term is ${formatBankMoney(bonus)}. Annualized gross benefit against block value: ${(bonus * 365 / duration / heldValue * 100).toFixed(2)}%. Selling frees capital, but The Brain has NOT confirmed a superior purchase, repurchase timing, or a safe bank reactivation date. A sale can lose the next term’s 10% bank bonus. This is a review candidate, not a SELL instruction.</div>
                       </details>
                       <div>Next maturity: ${daysToMaturity} day(s). ${daysToMaturity <= 8 ? 'Within the 8-day review window.' : 'Outside the 8-day churn window.'} Existing Strategic Holdings settings are unchanged.</div>`;
                     return;
@@ -5462,47 +5610,42 @@ ${createBrainHeader()}
 
         bankFetchButton.addEventListener('click', async () => {
             churnMarketInputs = null;
-            churnResult.textContent = 'Waiting for verified bank and TCI prices…';
+            churnResult.textContent = 'Waiting for current bank rates and TCI price…';
             const key = getAvailableApiKey();
             if (!key) {
-                bankResult.textContent = 'Enter an API key with User → money permission first.';
+                bankResult.textContent = 'Enter an API key first.';
                 return;
             }
             bankFetchButton.disabled = true;
-            bankResult.textContent = 'Reading Torn bank investment and live TCI price…';
+            bankResult.textContent = 'Modeling the next bank investment…';
             try {
-                const response = await api(
-                    `https://api.torn.com/v2/user/money?key=${encodeURIComponent(key)}`,
-                    { label: 'Bank Intelligence', timeoutMs: 15000 }
-                );
-                const bank = response?.data?.money?.city_bank;
-                if (!bank || typeof bank !== 'object') throw new Error('No city_bank object returned.');
-                const principal = Number(bank.amount);
-                const profit = Number(bank.profit);
-                const duration = Number(bank.duration);
-                const rate = Number(bank.interest_rate);
-                const start = Number(bank.invested_at);
-                const maturity = Number(bank.until);
-                const valid = [principal, profit, duration, rate, start, maturity].every(Number.isFinite)
-                    && principal > 0 && duration > 0 && start > 0 && maturity >= start;
-                if (!valid) {
-                    bankResult.textContent = 'Bank investment fields are missing or invalid; no valuation calculated.';
-                    return;
+                const [moneyResponse, jobResponse] = await Promise.all([
+                    api(
+                        `https://api.torn.com/v2/user/money?key=${encodeURIComponent(key)}`,
+                        { label: 'Next bank principal and maturity', timeoutMs: 15000 }
+                    ),
+                    api(
+                        `https://api.torn.com/v2/user/job?key=${encodeURIComponent(key)}`,
+                        { label: 'Bank investment limit', timeoutMs: API_TIMEOUTS.portfolio }
+                    )
+                ]);
+
+                const bank = moneyResponse?.data?.money?.city_bank;
+                const principal = Number(bank?.amount);
+                const duration = Number(bank?.duration);
+                const maturity = Number(bank?.until);
+                if (!(principal > 0) || !(duration > 0) || !Number.isFinite(maturity)) {
+                    throw new Error('Current bank principal, term or maturity is unavailable.');
                 }
-                const investmentId = String(start);
-                const previousId = localStorage.getItem(TCI_BANK_INVESTMENT_STORAGE);
-                if (previousId && previousId !== investmentId) {
-                    localStorage.removeItem(TCI_BANK_ACTIVE_STORAGE);
-                    bankAnswer.value = '';
-                }
-                localStorage.setItem(TCI_BANK_INVESTMENT_STORAGE, investmentId);
-                const answer = bankAnswer.value;
-                const hypothetical = answer === 'no' ? profit * 0.10 : answer === 'yes' ? profit / 11 : null;
-                const reason = answer === 'no'
-                    ? 'TCI was not active: hypothetical extra profit = reported profit × 10%.'
-                    : answer === 'yes'
-                        ? 'TCI was active: the portion already included = reported profit ÷ 11 (not additional income).'
-                        : 'Select Yes or No above, then Save Settings. No TCI bonus is assumed.';
+
+                const rateEvidence = await readProspectiveBankRateEvidence(key, duration);
+                const job = jobResponse?.data?.job || null;
+                const bankLimit = getBankInvestmentLimit(job);
+                const enteredCash = num(cashInput?.value || 0);
+                const modeledPrincipal = Math.min(principal + enteredCash, bankLimit);
+                const annualBonus = modeledPrincipal * (rateEvidence.aprBeforeTci / 100) * 0.10;
+                const termBonus = annualBonus * duration / 365;
+
                 // Valuation only: fetch the same Torn stock feed and price normalizer already
                 // used by the existing optimizer. Never substitute a guessed share price.
                 let tciValuation = '<div>Live TCI price unavailable; ROI not calculated.</div>';
@@ -5515,43 +5658,42 @@ ${createBrainHeader()}
                     const tciSharePrice = Number(byAcronym.TCI?.price);
                     const requiredShares = STOCKS.TCI?.required;
                     if (Number.isFinite(tciSharePrice) && tciSharePrice > 0 &&
-                        Number.isFinite(requiredShares) && requiredShares > 0 && hypothetical !== null) {
+                        Number.isFinite(requiredShares) && requiredShares > 0) {
                         const blockCost = tciSharePrice * requiredShares;
-                        churnMarketInputs = { tciCost: blockCost, bonus: hypothetical, duration, maturity };
+                        churnMarketInputs = { tciCost: blockCost, bonus: termBonus, duration, maturity };
                         churnResult.textContent = 'Ready. Scan your complete monetary-benefit portfolio; strategic controls are unchanged.';
-                        const annualEquivalent = hypothetical * 365 / duration;
-                        const annualRoi = annualEquivalent / blockCost * 100;
-                        const termRoi = hypothetical / blockCost * 100;
+                        const annualRoi = annualBonus / blockCost * 100;
+                        const termRoi = termBonus / blockCost * 100;
                         tciValuation = `
-                            <div><b>TCI — read-only dynamic valuation</b></div>
+                            <div><b>TCI — prospective dynamic valuation</b></div>
                             <div><b>Live share price:</b> ${formatBankMoney(tciSharePrice)}</div>
                             <div><b>Required block:</b> ${requiredShares.toLocaleString('en-US')} shares</div>
                             <div><b>Block purchase value:</b> ${formatBankMoney(blockCost)}</div>
-                            <div><b>Bonus as % of block value per ${duration}-day term:</b> ${termRoi.toFixed(2)}%</div>
-                            <div><b>Annualized bonus equivalent:</b> ${formatBankMoney(annualEquivalent)}</div>
+                            <div><b>TCI bonus as % of block value per ${duration}-day term:</b> ${termRoi.toFixed(2)}%</div>
+                            <div><b>Annualized TCI bonus equivalent:</b> ${formatBankMoney(annualBonus)}</div>
                             <div><b>Annualized gross ROI on block value:</b> ${annualRoi.toFixed(2)}%</div>
-                            <div>Illustrative: assumes the same bank profit and term repeat continuously. Excludes trading fees, price risk, idle time, and alternative returns. Not a buy/sell signal.</div>
+                            <div>Uses current bank rates, current Bank Interest merits, the modeled next principal, and TCI's +10% bank-interest benefit. Historical bank profit is not used.</div>
                         `;
-                    } else if (hypothetical === null) {
-                        tciValuation = '<div>Select whether TCI was active at investment start to calculate ROI.</div>';
                     }
                 } catch (priceError) {
                     tciValuation = `<div>Live TCI price unavailable (${escapeBankText(priceError?.message || 'request failed')}); ROI not calculated.</div>`;
                 }
+
                 bankResult.innerHTML = `
-                    <div><b>Principal:</b> ${formatBankMoney(principal)}</div>
-                    <div><b>Projected bank profit:</b> ${formatBankMoney(profit)}</div>
-                    <div><b>Term / recorded rate:</b> ${escapeBankText(duration)} days / ${escapeBankText(rate)}%</div>
-                    <div><b>Started:</b> ${escapeBankText(bankDate(start))}</div>
-                    <div><b>Matures:</b> ${escapeBankText(bankDate(maturity))}</div>
-                    <div><b>TCI at investment start:</b> ${answer === 'yes' ? 'Yes' : answer === 'no' ? 'No' : 'Not specified'}</div>
-                    <div><b>${answer === 'yes' ? 'TCI share of reported profit' : 'Hypothetical TCI bonus'}:</b> ${hypothetical === null ? 'Unavailable until confirmed' : formatBankMoney(hypothetical)}</div>
-                    <div>${escapeBankText(reason)}</div>
-                    <div>This reports the API profit as supplied; it does not infer profit from the recorded APR.</div>
+                    <div><b>Current bank principal available to roll forward:</b> ${formatBankMoney(principal)}</div>
+                    <div><b>Entered liquid cash:</b> ${formatBankMoney(enteredCash)}</div>
+                    <div><b>Next investment cap:</b> ${formatBankMoney(bankLimit)}</div>
+                    <div><b>Modeled next principal:</b> ${formatBankMoney(modeledPrincipal)}</div>
+                    <div><b>Current ${duration}-day base APR:</b> ${escapeBankText(rateEvidence.baseApr.toFixed(2))}%</div>
+                    <div><b>Bank Interest merits:</b> ${rateEvidence.meritLevel}/10</div>
+                    <div><b>Modeled APR before TCI:</b> ${escapeBankText(rateEvidence.aprBeforeTci.toFixed(2))}%</div>
+                    <div><b>Next-term TCI bonus:</b> ${formatBankMoney(termBonus)}</div>
+                    <div><b>Current bank matures:</b> ${escapeBankText(bankDate(maturity))}</div>
+                    <div>Prospective model only. Historical profit, historical APR, investment start date, and historical TCI activation are ignored.</div>
                     ${tciValuation}
                 `;
             } catch (error) {
-                bankResult.textContent = `Bank data unavailable (${error?.message || 'request failed'}). No values were estimated.`;
+                bankResult.textContent = `Next-bank data unavailable (${error?.message || 'request failed'}). No values were estimated.`;
             } finally {
                 bankFetchButton.disabled = false;
             }
@@ -5606,13 +5748,15 @@ ${createBrainHeader()}
         document.getElementById('brain-settings-button').onclick = () => {
             const settingsPanel =
                 document.getElementById('brain-settings-panel');
+            const output =
+                document.getElementById('wes-stock-output');
 
-            if (!settingsPanel) return;
+            if (!settingsPanel || !output) return;
 
-            settingsPanel.style.display =
-                settingsPanel.style.display === 'none'
-                    ? 'block'
-                    : 'none';
+            const opening = settingsPanel.style.display === 'none';
+            settingsPanel.style.display = opening ? 'block' : 'none';
+            output.style.display = opening ? 'none' : '';
+            if (opening) refreshEltPropertyPlanner();
         };
 
         document.getElementById('wes-stock-save').onclick = () => {
@@ -5631,13 +5775,7 @@ ${createBrainHeader()}
 
             saveStrategicSaleLimits();
             saveStrategicTarget();
-            const tciActiveAtStart = document.getElementById('wes-tci-active-at-start')?.value || '';
-            if (['yes', 'no'].includes(tciActiveAtStart)) {
-                localStorage.setItem(TCI_BANK_ACTIVE_STORAGE, tciActiveAtStart);
-            } else {
-                localStorage.removeItem(TCI_BANK_ACTIVE_STORAGE);
-            }
-
+            saveEltPlanSettings(collectEltPlannerRows());
             updateApiKeyGate();
             out(hasUsableApiKey()
                 ? 'Settings saved. The Brain is ready to analyze your current holdings.'
