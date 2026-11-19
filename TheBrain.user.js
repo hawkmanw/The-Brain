@@ -6,7 +6,7 @@
 // @homepageURL https://github.com/hawkmanw/The-Brain
 // @supportURL  https://github.com/hawkmanw/The-Brain/issues
 // @version      6.4.0
-// @description A deterministic, evidence-driven stock portfolio advisor for Torn on desktop and TornPDA.
+// @description A deterministic, evidence-driven investment portfolio advisor for Torn on desktop and TornPDA.
 // @author       Wesley Hawks
 // @license      MIT
 // @match        https://www.torn.com/*
@@ -875,6 +875,8 @@
 
         BUY_RECOMMENDATION: "BUY_RECOMMENDATION",
 
+        BANK_RECOMMENDATION: "BANK_RECOMMENDATION",
+
         ERROR: "ERROR"
 
     });
@@ -939,6 +941,24 @@
     };
 
     const ELT_PROPERTY_UPGRADES = Object.freeze({
+        PALACE: {
+            label: 'Palace',
+            upgrades: Object.freeze({
+                interiorSufficient: { label: 'Interior Modification — Sufficient', cost: 16250000 },
+                interiorSuperior: { label: 'Interior Modification — Superior', cost: 32500000 },
+                hotTub: { label: 'Hot Tub', cost: 17000 },
+                sauna: { label: 'Sauna', cost: 12000 },
+                poolSmall: { label: 'Pool — Small', cost: 35000 },
+                poolMedium: { label: 'Pool — Medium', cost: 100000 },
+                poolLarge: { label: 'Pool — Large', cost: 500000 },
+                openBar: { label: 'Open Bar', cost: 9000 },
+                vaultSmall: { label: 'Vault — Small', cost: 20000000 },
+                vaultMedium: { label: 'Vault — Medium', cost: 42000000 },
+                vaultLarge: { label: 'Vault — Large', cost: 98000000 },
+                vaultExtraLarge: { label: 'Vault — Extra Large', cost: 215000000 }
+            })
+        },
+
         CASTLE: {
             label: 'Castle',
             upgrades: Object.freeze({
@@ -984,7 +1004,8 @@
 
     const ELT_PROPERTY_KEY_BY_NAME = Object.freeze({
         'Private Island': 'PI',
-        'Castle': 'CASTLE'
+        'Castle': 'CASTLE',
+        'Palace': 'PALACE'
     });
 
     const ELT_MODIFICATION_TO_UPGRADE = Object.freeze({
@@ -1272,7 +1293,7 @@
         if (!host) return;
         const supported = properties.filter(property => ELT_PROPERTY_KEY_BY_NAME[property.propertyName]);
         if (!supported.length) {
-            host.innerHTML = `<div>${eltPropertyLoadError || 'No supported Private Island or Castle properties were returned by Torn.'}</div>`;
+            host.innerHTML = `<div>${eltPropertyLoadError || 'No supported Private Island, Castle, or Palace properties were returned by Torn.'}</div>`;
             if (addButton) addButton.style.display = 'none';
             updateEltSummaryFromPlanner();
             return;
@@ -1392,7 +1413,7 @@
     }
 
     // Separate objective-income classification for TCI. The legacy rewardType remains
-    // unchanged in v6.3.13 to preserve every existing Strategic Holdings control.
+    // unchanged to preserve every existing Strategic Holdings control.
     // TCI joins the rebalance candidate comparison only; no live recommendations until verified.
     function isDynamicIncomeStock(acronym) {
         return getStockMetadata(acronym).incomeClass === 'dynamic-bank-interest';
@@ -1541,12 +1562,7 @@
         });
     }
 
-    async function readProspectiveBankRateEvidence(apiKey, duration) {
-        const termKey = BANK_TERM_KEY_BY_DAYS[Number(duration)];
-        if (!termKey) {
-            throw new Error(`Unsupported bank duration: ${duration} days.`);
-        }
-
+    async function readProspectiveBankRateEvidence(apiKey, duration = null) {
         const [rateResponse, meritResponse] = await Promise.all([
             api(
                 `https://api.torn.com/torn/?selections=bank&key=${encodeURIComponent(apiKey)}`,
@@ -1558,21 +1574,102 @@
             )
         ]);
 
-        const baseApr = Number(rateResponse?.data?.bank?.[termKey]);
         const meritLevel = Number(meritResponse?.data?.merits?.['Bank Interest']);
-
-        if (!(baseApr > 0) || !Number.isInteger(meritLevel) || meritLevel < 0 || meritLevel > 10) {
-            throw new Error('Current bank APR or Bank Interest merit evidence is unavailable.');
+        if (!Number.isInteger(meritLevel) || meritLevel < 0 || meritLevel > 10) {
+            throw new Error('Bank Interest merit evidence is unavailable.');
         }
 
-        const aprBeforeTci = baseApr * (1 + meritLevel * 0.05);
+        const meritMultiplier = 1 + meritLevel * 0.05;
+        const terms = Object.entries(BANK_TERM_KEY_BY_DAYS)
+            .map(([days, termKey]) => {
+                const baseApr = Number(rateResponse?.data?.bank?.[termKey]);
+                return {
+                    termKey,
+                    duration: Number(days),
+                    baseApr,
+                    meritLevel,
+                    aprBeforeTci: baseApr * meritMultiplier
+                };
+            })
+            .filter(term => Number.isFinite(term.baseApr) && term.baseApr > 0);
+
+        if (!terms.length) {
+            throw new Error('Current bank APR evidence is unavailable.');
+        }
+
+        const bestTerm = [...terms].sort((a, b) =>
+            b.aprBeforeTci - a.aprBeforeTci ||
+            b.duration - a.duration
+        )[0];
+
+        const shortestTerm = [...terms].sort((a, b) =>
+            a.duration - b.duration ||
+            b.aprBeforeTci - a.aprBeforeTci
+        )[0];
+
+        const preferredDays = Number(duration);
+        const selectedTerm =
+            terms.find(term => term.duration === preferredDays) ||
+            bestTerm;
 
         return {
-            termKey,
-            duration: Number(duration),
-            baseApr,
-            meritLevel,
-            aprBeforeTci
+            ...selectedTerm,
+            terms,
+            bestTerm,
+            shortestTerm
+        };
+    }
+
+    function chooseBankTermPolicy({
+        prospectiveCapital,
+        bankLimit,
+        bestStockOpportunity,
+        bestBankOpportunity,
+        bestAprBankAllocation = null
+    }) {
+        const capital = Number(prospectiveCapital);
+        const limit = Number(bankLimit);
+        const bankRoi = Number(bestBankOpportunity?.roi);
+        const stockRoi = Number(bestStockOpportunity?.roi);
+        const stockCost = Number(bestStockOpportunity?.cost);
+        const hasModeledBankAllocation =
+            bestAprBankAllocation !== null &&
+            bestAprBankAllocation !== undefined &&
+            Number.isFinite(Number(bestAprBankAllocation));
+        const modeledBankAllocation = hasModeledBankAllocation
+            ? Number(bestAprBankAllocation)
+            : null;
+
+        // "Can fund the bank cap" means the optimized portfolio would actually
+        // allocate the full cap to the bank after preserving/buying superior
+        // stock opportunities. Total liquidatable wealth alone is not enough:
+        // high-ROI stocks may correctly keep capital out of the bank.
+        const bankCanBeFullyFunded =
+            hasModeledBankAllocation
+                ? modeledBankAllocation + 0.01 >= limit
+                : Number.isFinite(capital) &&
+                Number.isFinite(limit) &&
+                limit > 0 &&
+                capital + 0.01 >= limit;
+
+        const superiorUnaffordableStock =
+            Boolean(
+                bestStockOpportunity &&
+                Number.isFinite(bankRoi) &&
+                Number.isFinite(stockRoi) &&
+                stockRoi > bankRoi &&
+                Number.isFinite(stockCost) &&
+                stockCost > capital + 0.01
+            );
+
+        return {
+            policy: superiorUnaffordableStock
+                ? 'PARK_FOR_SUPERIOR_STOCK'
+                : bankCanBeFullyFunded
+                    ? 'BEST_APR'
+                    : 'BUILD_TO_CAP',
+            bankCanBeFullyFunded,
+            superiorUnaffordableStock
         };
     }
 
@@ -2384,7 +2481,8 @@
         byAcronym,
         strategicSaleLimits,
         strategicTarget = '',
-        tciPartialProtectionActive = false
+        tciPartialProtectionActive = false,
+        bankOpportunity = null
     ) {
 
         const portfolio = {
@@ -2392,7 +2490,11 @@
             holdings: { ...owned },
             purchases: [],
             yearlyIncome: 0,
-            totalSpent: 0
+            totalSpent: 0,
+            bankAllocation: 0,
+            bankAnnualIncome: 0,
+            bankRoi: Number(bankOpportunity?.roi) || 0,
+            bankTermDays: Number(bankOpportunity?.duration) || 0
         };
 
         const liquidation = simulateLiquidation(
@@ -2448,19 +2550,45 @@
             }
         }
 
+        let bankCapacityRemaining = Math.max(0, Number(bankOpportunity?.capacity) || 0);
+        const bankRoi = Number(bankOpportunity?.roi);
         let opportunities = collectOpportunities(portfolio, byAcronym);
 
         while (true) {
-
             const bestOpportunity = opportunities[0];
+            const bankIsAvailable =
+                bankCapacityRemaining > 0 &&
+                portfolio.cashRemaining > 0 &&
+                Number.isFinite(bankRoi) &&
+                bankRoi > 0;
 
-            if (!bestOpportunity)
-                break;
+            // Bank is a continuous investment destination. It competes directly
+            // with the best stock block that is affordable right now. At an equal
+            // return, prefer the bank because it does not require a stock trade.
+            if (
+                bankIsAvailable &&
+                (!bestOpportunity || bankRoi >= bestOpportunity.roi)
+            ) {
+                const allocation = Math.min(
+                    bankCapacityRemaining,
+                    portfolio.cashRemaining
+                );
+
+                portfolio.bankAllocation += allocation;
+                portfolio.bankAnnualIncome += allocation * bankRoi;
+                portfolio.yearlyIncome += allocation * bankRoi;
+                portfolio.totalSpent += allocation;
+                portfolio.cashRemaining -= allocation;
+                bankCapacityRemaining -= allocation;
+
+                opportunities = collectOpportunities(portfolio, byAcronym);
+                continue;
+            }
+
+            if (!bestOpportunity) break;
 
             applyPurchase(portfolio, bestOpportunity);
-
             opportunities = collectOpportunities(portfolio, byAcronym);
-
         }
 
         portfolio.liquidation = liquidation;
@@ -2474,7 +2602,8 @@
         byAcronym,
         strategicSaleLimits,
         strategicTarget = '',
-        tciPartialProtectionActive = false
+        tciPartialProtectionActive = false,
+        bankOpportunity = null
     ) {
         let feeCorrection = 0;
         let idealPortfolio = null;
@@ -2487,7 +2616,8 @@
                 byAcronym,
                 strategicSaleLimits,
                 strategicTarget,
-                tciPartialProtectionActive
+                tciPartialProtectionActive,
+                bankOpportunity
             );
 
 
@@ -2812,35 +2942,60 @@
                 eltPropertyLoadError = `Property data unavailable (${String(error?.message || 'request failed')}).`;
             }
 
-            // Prospective TCI evidence only. Current bank principal and maturity tell
-            // The Brain how much can roll into the next deposit and when; current
-            // bank rates and current merits value that NEXT deposit. Historical
-            // profit and historical TCI activation are intentionally ignored.
+            // Bank evidence serves two purposes:
+            // 1) value TCI against the next bank deposit; and
+            // 2) make the bank a first-class investment destination whenever a
+            //    deposit can actually be opened or rolled over.
             let tciBankEvidence = null;
+            let bankInvestmentEvidence = null;
             let tciBankError = '';
             try {
-                const tciMoneyResponse = await api(
+                const moneyResponse = await api(
                     `https://api.torn.com/v2/user/money?key=${encodeURIComponent(key)}`,
-                    { label: 'TCI next-bank evidence', timeoutMs: 10000 }
+                    { label: 'Bank investment evidence', timeoutMs: 10000 }
                 );
-                const bank = tciMoneyResponse?.data?.money?.city_bank;
+                const bank = moneyResponse?.data?.money?.city_bank;
                 const amount = Number(bank?.amount);
+                const profit = Number(bank?.profit);
                 const duration = Number(bank?.duration);
                 const maturity = Number(bank?.until);
+                const hasActiveBank =
+                    amount > 0 &&
+                    duration > 0 &&
+                    Number.isFinite(maturity);
 
-                if (!(amount > 0) || !(duration > 0) || !Number.isFinite(maturity)) {
-                    throw new Error('A valid current bank principal, term and maturity were not returned.');
-                }
+                // Prospective deposits should use the best bank rate Torn offers now,
+                // not assume the player's current term will be repeated.
+                const rateEvidence = await readProspectiveBankRateEvidence(
+                    key,
+                    null
+                );
 
-                const rateEvidence = await readProspectiveBankRateEvidence(key, duration);
-                tciBankEvidence = {
-                    amount,
-                    duration,
-                    maturity,
+                bankInvestmentEvidence = {
+                    hasActiveBank,
+                    amount: hasActiveBank ? amount : 0,
+                    profit: hasActiveBank && Number.isFinite(profit) ? Math.max(0, profit) : 0,
+                    maturity: hasActiveBank ? maturity : null,
+                    availableNow:
+                        !hasActiveBank ||
+                        (Number.isFinite(maturity) && maturity * 1000 <= Date.now()),
                     ...rateEvidence
                 };
+
+                if (hasActiveBank) {
+                    tciBankEvidence = {
+                        amount,
+                        profit: bankInvestmentEvidence.profit,
+                        duration,
+                        maturity,
+                        ...rateEvidence
+                    };
+                } else {
+                    tciBankError =
+                        'No active bank maturity anchor is available for the temporary TCI acquisition timing model.';
+                }
             } catch (e) {
-                tciBankError = `Next-bank evidence unavailable (${String(e?.message || 'request failed')}).`;
+                tciBankError = `Bank investment evidence unavailable (${String(e?.message || 'request failed')}).`;
             }
             console.log(
                 'The Brain — TCI Bank Evidence',
@@ -2857,17 +3012,6 @@
             console.log(
                 'The Brain — Bank Investment Limit',
                 getBankInvestmentLimit(job)
-            );
-            const modeledBankPrincipal = tciBankEvidence
-                ? Math.min(
-                    tciBankEvidence.amount + liquidCash,
-                    getBankInvestmentLimit(job)
-                )
-                : null;
-
-            console.log(
-                'The Brain — Modeled Next Bank Principal',
-                modeledBankPrincipal
             );
             const tciDaysToMaturity = tciBankEvidence
                 ? Math.max(0, Math.ceil((tciBankEvidence.maturity * 1000 - Date.now()) / 86400000))
@@ -2897,8 +3041,49 @@
             const v2BonusBySymbol = payoutEvidence.bonusBySymbol;
             refreshStrategicSaleControls(owned);
 
+            const bankInvestmentLimit = getBankInvestmentLimit(job);
+            const ownsTciBankBlock =
+                Number(owned.TCI || 0) >= Number(STOCKS.TCI.required || Infinity);
+            const bankMaturityCapital =
+                bankInvestmentEvidence?.hasActiveBank &&
+                    bankInvestmentEvidence.availableNow
+                    ? bankInvestmentEvidence.amount + bankInvestmentEvidence.profit
+                    : 0;
+            const optimizerStartingCapital = liquidCash + bankMaturityCapital;
+
+            const makeBankOpportunity = (term, tciActive = ownsTciBankBlock) => {
+                if (!term || !Number.isFinite(term.aprBeforeTci) || term.aprBeforeTci <= 0) {
+                    return null;
+                }
+                const effectiveApr = term.aprBeforeTci * (tciActive ? 1.10 : 1);
+                return {
+                    capacity: bankInvestmentLimit,
+                    roi: effectiveApr / 100,
+                    apr: effectiveApr,
+                    duration: term.duration,
+                    baseApr: term.baseApr,
+                    meritLevel: term.meritLevel,
+                    tciActive
+                };
+            };
+
+            const bestAprBankOpportunity = makeBankOpportunity(
+                bankInvestmentEvidence?.bestTerm
+            );
+            const shortestBankOpportunity = makeBankOpportunity(
+                bankInvestmentEvidence?.shortestTerm
+            );
+            const bestAprBankOpportunityWithTci = makeBankOpportunity(
+                bankInvestmentEvidence?.bestTerm,
+                true
+            );
+            const shortestBankOpportunityWithTci = makeBankOpportunity(
+                bankInvestmentEvidence?.shortestTerm,
+                true
+            );
+
             const preliminaryLiquidation = simulateLiquidation(
-                liquidCash,
+                optimizerStartingCapital,
                 owned,
                 byAcronym,
                 strategicSaleLimits,
@@ -2947,20 +3132,176 @@
 
             opportunities.sort((a, b) => b.roi - a.roi);
             completedBlocks.sort((a, b) => a.roi - b.roi);
-            const currentObjectiveAnnualIncome = completedBlocks.reduce(
+            const bestOverall = opportunities[0];
+
+            // Bank term policy deliberately separates return from liquidity.
+            // If the player's total presently deployable investment capital cannot
+            // fill the bank cap, use the shortest term so new earnings can be added
+            // sooner. If a superior stock exists but remains unaffordable even after
+            // the next bank rollover, also use the shortest term as temporary parking.
+            // Otherwise, use the term with the highest current APR.
+            const futureLockedBankCapital =
+                bankInvestmentEvidence?.hasActiveBank &&
+                    !bankInvestmentEvidence.availableNow
+                    ? bankInvestmentEvidence.amount + bankInvestmentEvidence.profit
+                    : 0;
+            const prospectiveInvestmentCapital =
+                preliminaryCapital + futureLockedBankCapital;
+            const prospectiveStartingCapital =
+                optimizerStartingCapital + futureLockedBankCapital;
+
+            // Determine whether the bank would ACTUALLY reach its cap after the
+            // best-APR optimizer preserves or buys any stocks that beat the bank.
+            // This is intentionally stronger evidence than total portfolio wealth.
+            const bestAprProspectivePortfolio = bestAprBankOpportunity
+                ? buildStableIdealPortfolio(
+                    prospectiveStartingCapital,
+                    owned,
+                    byAcronym,
+                    strategicSaleLimits,
+                    strategicTarget,
+                    tciPartialProtectionActive,
+                    bestAprBankOpportunity
+                )
+                : null;
+            const bestAprProspectiveBankAllocation = Number(
+                bestAprProspectivePortfolio?.idealPortfolio?.bankAllocation || 0
+            );
+
+            const bankPolicyDecision = chooseBankTermPolicy({
+                prospectiveCapital: prospectiveInvestmentCapital,
+                bankLimit: bankInvestmentLimit,
+                bestStockOpportunity: bestOverall,
+                bestBankOpportunity: bestAprBankOpportunity,
+                bestAprBankAllocation: bestAprProspectiveBankAllocation
+            });
+            const bankCanBeFullyFunded = bankPolicyDecision.bankCanBeFullyFunded;
+            const superiorUnaffordableStock = bankPolicyDecision.superiorUnaffordableStock;
+            const bankTermPolicy = bankPolicyDecision.policy;
+            const selectedProspectiveBankOpportunity =
+                bankTermPolicy === 'BEST_APR'
+                    ? bestAprBankOpportunity
+                    : (shortestBankOpportunity || bestAprBankOpportunity);
+
+            // TCI can change the bank-vs-stock comparison itself, so value a
+            // prospective TCI block using the term policy that would apply WITH
+            // TCI active, not merely the term chosen before buying it.
+            const tciRequiredForPolicy = Number(STOCKS.TCI.required || 0);
+            const tciHeldForPolicy = Number(owned.TCI || 0);
+            const tciPriceForPolicy = Number(byAcronym.TCI?.price);
+            const tciMissingForPolicy = Math.max(0, tciRequiredForPolicy - tciHeldForPolicy);
+            const tciAcquisitionCostForPolicy =
+                Number.isFinite(tciPriceForPolicy) && tciPriceForPolicy > 0
+                    ? tciMissingForPolicy * tciPriceForPolicy
+                    : 0;
+            const prospectiveTciOwnedForPolicy =
+                tciRequiredForPolicy > 0 && tciHeldForPolicy < tciRequiredForPolicy
+                    ? { ...owned, TCI: tciRequiredForPolicy }
+                    : owned;
+            const prospectiveTciStartingCapitalForPolicy =
+                prospectiveStartingCapital -
+                (ownsTciBankBlock ? 0 : tciAcquisitionCostForPolicy);
+            const bestAprTciProspectivePortfolio = bestAprBankOpportunityWithTci
+                ? buildStableIdealPortfolio(
+                    prospectiveTciStartingCapitalForPolicy,
+                    prospectiveTciOwnedForPolicy,
+                    byAcronym,
+                    strategicSaleLimits,
+                    strategicTarget,
+                    true,
+                    bestAprBankOpportunityWithTci
+                )
+                : null;
+            const bestAprTciProspectiveBankAllocation = Number(
+                bestAprTciProspectivePortfolio?.idealPortfolio?.bankAllocation || 0
+            );
+
+            const tciBankPolicyDecision = chooseBankTermPolicy({
+                prospectiveCapital: prospectiveInvestmentCapital,
+                bankLimit: bankInvestmentLimit,
+                bestStockOpportunity: bestOverall,
+                bestBankOpportunity: bestAprBankOpportunityWithTci,
+                bestAprBankAllocation: bestAprTciProspectiveBankAllocation
+            });
+            const selectedTciProspectiveBankOpportunity =
+                tciBankPolicyDecision.policy === 'BEST_APR'
+                    ? bestAprBankOpportunityWithTci
+                    : (shortestBankOpportunityWithTci || bestAprBankOpportunityWithTci);
+
+            const selectedTermEvidence = bankInvestmentEvidence?.terms?.find(
+                term => term.duration === selectedProspectiveBankOpportunity?.duration
+            ) || null;
+            const selectedTciTermEvidence = bankInvestmentEvidence?.terms?.find(
+                term => term.duration === selectedTciProspectiveBankOpportunity?.duration
+            ) || null;
+            const selectedBankOpportunityWithoutTci = makeBankOpportunity(
+                selectedTciTermEvidence,
+                false
+            );
+            const selectedBankOpportunityWithTci = makeBankOpportunity(
+                selectedTciTermEvidence,
+                true
+            );
+            const bankOpportunity =
+                bankInvestmentEvidence?.availableNow
+                    ? selectedProspectiveBankOpportunity
+                    : null;
+            const bankEffectiveApr = selectedProspectiveBankOpportunity?.apr ?? null;
+
+            // Keep TCI valuation aligned with the bank term The Brain would actually
+            // recommend for the next deposit rather than always valuing the best-APR term.
+            if (tciBankEvidence && selectedTciProspectiveBankOpportunity) {
+                if (selectedTciTermEvidence) {
+                    Object.assign(tciBankEvidence, selectedTciTermEvidence);
+                }
+            }
+
+            console.log('The Brain — Bank Optimizer Evidence', {
+                availableNow: bankInvestmentEvidence?.availableNow ?? false,
+                activeBank: bankInvestmentEvidence?.hasActiveBank ?? false,
+                maturityCapital: bankMaturityCapital,
+                prospectiveInvestmentCapital,
+                cap: bankInvestmentLimit,
+                bankCanBeFullyFunded,
+                bestAprModeledBankAllocation: bestAprProspectiveBankAllocation,
+                policy: bankTermPolicy,
+                superiorUnaffordableStock: superiorUnaffordableStock
+                    ? bestOverall?.acronym
+                    : null,
+                bestApr: bestAprBankOpportunity?.apr ?? null,
+                shortestApr: shortestBankOpportunity?.apr ?? null,
+                effectiveApr: bankEffectiveApr,
+                tciActive: ownsTciBankBlock,
+                termDays: selectedProspectiveBankOpportunity?.duration ?? null,
+                prospectiveTciPolicy: tciBankPolicyDecision.policy,
+                prospectiveTciBestAprBankAllocation: bestAprTciProspectiveBankAllocation,
+                prospectiveTciTermDays: selectedTciProspectiveBankOpportunity?.duration ?? null,
+                prospectiveTciApr: selectedTciProspectiveBankOpportunity?.apr ?? null
+            });
+
+            const currentStockAnnualIncome = completedBlocks.reduce(
                 (total, block) => total + block.yearly,
                 0
             );
+            const lockedBankAnnualIncome =
+                bankInvestmentEvidence?.hasActiveBank &&
+                    !bankInvestmentEvidence.availableNow &&
+                    bankInvestmentEvidence.duration > 0
+                    ? bankInvestmentEvidence.profit * 365 / bankInvestmentEvidence.duration
+                    : 0;
+            const currentObjectiveAnnualIncome =
+                currentStockAnnualIncome + lockedBankAnnualIncome;
 
 
 
             const stableIdeal = buildStableIdealPortfolio(
-                liquidCash,
+                optimizerStartingCapital,
                 owned,
                 byAcronym,
                 strategicSaleLimits,
                 strategicTarget,
-                tciPartialProtectionActive
+                tciPartialProtectionActive,
+                bankOpportunity
             );
             // Advisory only — compare the protected portfolio with a fully
             // ROI-optimized portfolio where every strategic holding may be sold.
@@ -2985,12 +3326,13 @@
             const fullyUnprotectedIdeal =
                 strategicHoldingsOwned.length
                     ? buildStableIdealPortfolio(
-                        liquidCash,
+                        optimizerStartingCapital,
                         owned,
                         byAcronym,
                         allStrategicSaleLimits,
                         '',
-                        tciPartialProtectionActive
+                        tciPartialProtectionActive,
+                        bankOpportunity
                     )
                     : null;
 
@@ -3031,11 +3373,11 @@
 
         With strategic protections:
         <b>${money(stableIdeal.idealPortfolio.yearlyIncome)}</b>/year
-        measurable stock income.<br>
+        measurable investment income.<br>
 
         If all strategic protections were removed:
         <b>${money(fullyUnprotectedIdeal.idealPortfolio.yearlyIncome)}</b>/year
-        measurable stock income.<br>
+        measurable investment income.<br>
 
         Opportunity cost of protection:
         <b>${money(strategicProtectionOpportunityCost)}</b>/year.<br><br>
@@ -3055,12 +3397,13 @@
 
             const unconstrainedIdeal = strategicTarget
                 ? buildStableIdealPortfolio(
-                    liquidCash,
+                    optimizerStartingCapital,
                     owned,
                     byAcronym,
                     unconstrainedSaleLimits,
                     '',
-                    tciPartialProtectionActive
+                    tciPartialProtectionActive,
+                    bankOpportunity
                 )
                 : null;
 
@@ -3078,7 +3421,7 @@
                 strategicTargetShares * strategicTargetPrice;
 
             const stableObjectiveAnnualIncome =
-                stableIdeal.idealPortfolio.yearlyIncome;
+                stableIdeal.idealPortfolio.yearlyIncome + lockedBankAnnualIncome;
 
             const stableAnnualImprovement =
                 stableObjectiveAnnualIncome - currentObjectiveAnnualIncome;
@@ -3097,7 +3440,6 @@
 
             setAnalysisProgress('Comparing alternatives...', 6);
 
-            const bestOverall = opportunities[0];
             const strategicTargetRealizableCost =
                 strategicTarget && unconstrainedIdeal
                     ? Math.max(
@@ -3188,6 +3530,13 @@
 
             const stableSells = stableIdeal.netTransactions.sells;
             const stableBuys = stableIdeal.netTransactions.buys;
+            const stableBankAllocation = Number(stableIdeal.idealPortfolio.bankAllocation || 0);
+            const stableBankAnnualIncome = Number(stableIdeal.idealPortfolio.bankAnnualIncome || 0);
+            const hasBankAllocation = stableBankAllocation > 0;
+            const parkingBankAllocation =
+                bankTermPolicy === 'PARK_FOR_SUPERIOR_STOCK' && bankOpportunity
+                    ? Math.min(bankInvestmentLimit, optimizerStartingCapital)
+                    : 0;
             const strategicTargetBuy =
                 strategicTarget
                     ? stableBuys.find(buy => buy.acronym === strategicTarget)
@@ -3218,7 +3567,8 @@
 
             console.log('The Brain — Recommended Transactions', {
                 sell: stableSellText || 'None',
-                buy: stableBuyText || 'None'
+                buy: stableBuyText || 'None',
+                bank: hasBankAllocation ? money(stableBankAllocation) : 'None'
             });
 
             if (
@@ -3240,15 +3590,24 @@
                 headerTarget = strategicTarget;
 
             } else if (
-                stableSells.length &&
-                stableBuys.length &&
+                superiorUnaffordableStock &&
+                bankOpportunity
+            ) {
+                recommendationState = BrainState.KEEP_SAVING;
+                headerAction = 'SAVE FOR';
+                headerTarget = bestOverall.acronym;
+
+            } else if (
+                (stableSells.length || bankMaturityCapital > 0) &&
+                (stableBuys.length || hasBankAllocation) &&
                 stableAnnualImprovement > 0
             ) {
                 recommendationState = BrainState.REBALANCE_RECOMMENDATION;
                 headerAction = 'REBALANCE';
-                headerTarget = formatAcronymList(
-                    orderedStableBuys.map(buy => buy.acronym)
-                );
+                headerTarget = formatAcronymList([
+                    ...orderedStableBuys.map(buy => buy.acronym),
+                    ...(hasBankAllocation ? ['Bank'] : [])
+                ]);
 
             } else if (!stableSells.length && stableBuys.length) {
                 recommendationState = BrainState.BUY_RECOMMENDATION;
@@ -3256,6 +3615,11 @@
                 headerTarget = formatAcronymList(
                     orderedStableBuys.map(buy => buy.acronym)
                 );
+
+            } else if (!stableSells.length && hasBankAllocation) {
+                recommendationState = BrainState.BANK_RECOMMENDATION;
+                headerAction = 'DEPOSIT';
+                headerTarget = 'Bank';
 
             } else if (bestOverall) {
                 recommendationState = BrainState.KEEP_SAVING;
@@ -3363,8 +3727,9 @@
                 advisorWidget = `
         <div>
             <div>
-                Sell <b>${stableSellText}</b><br>
-                Buy <b>${stableBuyText}</b>
+                ${stableSells.length ? `Sell <b>${stableSellText}</b><br>` : ''}
+                ${stableBuys.length ? `Buy <b>${stableBuyText}</b><br>` : ''}
+                ${hasBankAllocation ? `Bank <b>${money(stableBankAllocation)}</b>` : ''}
             </div>
 
             <details>
@@ -3374,9 +3739,10 @@
                     Net proceeds from sales:
 <b>${money(totalNetSaleProceeds)}</b><br>
 
-Purchase cost:
+Stock purchase cost:
 <b>${money(totalBuyCost)}</b><br>
 
+${hasBankAllocation ? `Bank deposit:<br><b>${money(stableBankAllocation)}</b> at ${bankOpportunity.apr.toFixed(2)}% APR (${bankOpportunity.duration} days)<br><br>` : ''}
 Capital remaining:
 <b>${money(stableIdeal.idealPortfolio.cashRemaining)}</b><br><br>
 
@@ -3411,9 +3777,10 @@ Annual improvement:
                 <summary>Why?</summary>
 
                 <div>
-                    Purchase cost:
+                    Stock purchase cost:
                     <b>${money(totalBuyCost)}</b><br>
 
+                    ${hasBankAllocation ? `Bank deposit:<br><b>${money(stableBankAllocation)}</b> at ${bankOpportunity.apr.toFixed(2)}% APR (${bankOpportunity.duration} days)<br>` : ''}
                     Projected annual income:
                     <b>${money(stableIdeal.idealPortfolio.yearlyIncome)}</b>/year<br>
 
@@ -3424,18 +3791,77 @@ Annual improvement:
         </div>
     `;
 
+            } else if (brainDecision.state === BrainState.BANK_RECOMMENDATION) {
+
+                const bankPolicyExplanation =
+                    bankTermPolicy === 'BUILD_TO_CAP'
+                        ? 'The bank is still below its cap, so The Brain uses the shortest term to let new savings be added sooner.'
+                        : 'The bank can be fully funded, so The Brain uses the currently highest-APR term.';
+
+                advisorWidget = `
+        <div>
+            <div>
+                Deposit <b>${money(stableBankAllocation)}</b> in the bank
+            </div>
+
+            <details>
+                <summary>Why?</summary>
+                <div>
+                    Bank APR used by the optimizer:
+                    <b>${bankOpportunity.apr.toFixed(2)}%</b><br>
+                    Term:
+                    <b>${bankOpportunity.duration} days</b><br>
+                    ${bankPolicyExplanation}<br>
+                    Modeled annual bank income:
+                    <b>${money(stableBankAnnualIncome)}</b>/year<br>
+                    Bank cap:
+                    <b>${money(bankInvestmentLimit)}</b><br>
+                    Capital remaining:
+                    <b>${money(stableIdeal.idealPortfolio.cashRemaining)}</b>
+                </div>
+            </details>
+        </div>
+    `;
+
+            } else if (
+                brainDecision.action === 'SAVE FOR' &&
+                strategicTarget &&
+                brainDecision.target === strategicTarget
+            ) {
+                advisorWidget = `
+                    <details>
+                        <summary>Why?</summary>
+                        <div>
+                            Cash needed to complete target:
+                            <b>${money(Math.max(0, strategicTargetCompletionCost - optimizerStartingCapital))}</b><br>
+
+                            Target completion cost:
+                            <b>${money(strategicTargetCompletionCost)}</b><br>
+
+                            ${getStockMetadata(strategicTarget)?.description || strategicTarget}
+                            is a strategic gameplay benefit and is not assigned a speculative ROI.
+                        </div>
+                    </details>
+                `;
+
             } else if (bestOverall) {
+
+                const parkingText =
+                    bankTermPolicy === 'PARK_FOR_SUPERIOR_STOCK' && parkingBankAllocation > 0
+                        ? `While saving, park <b>${money(parkingBankAllocation)}</b> in the ${bankOpportunity.duration}-day bank at <b>${bankOpportunity.apr.toFixed(2)}% APR</b> to preserve liquidity.<br><br>`
+                        : '';
 
                 advisorWidget = `
                     <details>
                     <summary>Why?</summary>
 
                 <div>
+                    ${parkingText}
                     Cash needed to complete target:
                     <b>${money(
                     Math.max(
                         0,
-                        bestOverall.cost - liquidCash
+                        bestOverall.cost - optimizerStartingCapital
                     )
                 )}</b><br>
 
@@ -3491,10 +3917,24 @@ Annual improvement:
                         `SAVE FOR ${brainDecision.target}`;
 
                     brainDecision.summary =
-                        `${brainDecision.target} is the best investment opportunity available, but it is out of reach for now.`;
+                        bankTermPolicy === 'PARK_FOR_SUPERIOR_STOCK'
+                            ? `${brainDecision.target} beats the best bank return but is not affordable yet; use the shortest bank term as temporary parking.`
+                            : `${brainDecision.target} is the best investment opportunity available, but it is out of reach for now.`;
 
                     brainDecision.evidence.push(
-                        `${brainDecision.target} is your strongest investment opportunity, but it is not yet affordable.`
+                        bankTermPolicy === 'PARK_FOR_SUPERIOR_STOCK'
+                            ? `${brainDecision.target} is still unaffordable and has a higher ROI than the best current bank term, so liquidity is preserved with the shortest bank term.`
+                            : `${brainDecision.target} is your strongest investment opportunity, but it is not yet affordable.`
+                    );
+                    break;
+
+                case 'DEPOSIT':
+                    brainDecision.title = 'Deposit in Bank';
+                    brainDecision.display = 'Deposit in Bank';
+                    brainDecision.summary =
+                        'The bank is the strongest measurable investment available for this capital right now.';
+                    brainDecision.evidence.push(
+                        `The modeled bank return is ${bankOpportunity?.apr?.toFixed(2) || 'unknown'}% APR for the selected term.`
                     );
                     break;
 
@@ -3529,7 +3969,7 @@ Annual improvement:
                     <small>Range observed: ${money(pointsEvidence.lowestPrice)}–${money(pointsEvidence.highestPrice)} per point. This describes the listings returned by Torn, not the entire historical market.</small>
                 </div>`
                 : '';
-            // ELT live funding review — read only.
+            // ELT live funding review — participates in live recommendation state.
             // Uses the same verified temporary-benefit funding engine as TCI.
             const liveEltSettings = getEltPlanSettings();
             const liveEltPlan = calculateEltUpgradePackage(
@@ -3631,7 +4071,7 @@ Annual improvement:
                 if (ownsCompleteEltBlock) {
                     eltDecisionWhy = `
             <details>
-                <summary>ELT — Why? (read-only decision review)</summary>
+                <summary>ELT — Why?</summary>
                 <div>
                     <b>PLANNED UPGRADES DETECTED</b><br>
                     Planned property upgrades:<br>${plannedUpgradeText}<br>
@@ -3645,14 +4085,13 @@ Annual improvement:
                     Confirm Torn shows the ELT benefit as active
                     before purchasing the upgrades.<br><br>
 
-                    ELT review is advisory only.
                 </div>
             </details>
         `;
                 } else if (!liveEltFundingReview) {
                     eltDecisionWhy = `
             <details>
-                <summary>ELT — Why? (read-only decision review)</summary>
+                <summary>ELT — Why?</summary>
                 <div>
                     <b>REVIEW UNAVAILABLE</b><br>
                     Planned property upgrades:<br>${plannedUpgradeText}<br>
@@ -3670,7 +4109,7 @@ Annual improvement:
                 } else if (!liveEltFundingReview.best) {
                     eltDecisionWhy = `
             <details>
-                <summary>ELT — Why? (read-only decision review)</summary>
+                <summary>ELT — Why?</summary>
                 <div>
                     <b>NO RESTORABLE FUNDING PLAN</b><br>
                     Planned property upgrades:<br>${plannedUpgradeText}<br>
@@ -3697,24 +4136,12 @@ Annual improvement:
                     const economics =
                         liveEltFundingReview.economics;
 
-                    const fundingText =
-                        best.picked.length
-                            ? best.picked
-                                .map(entry =>
-                                    `${entry.shares.toLocaleString('en-US')} ${entry.symbol}`
-                                )
-                                .join('; ')
-                            : 'Available deployable cash';
-
                     const favorable =
                         economics?.favorable === true;
 
-                    const netAdvantage =
-                        economics?.netAdvantage ?? best.net;
-
                     eltDecisionWhy = `
             <details>
-                <summary>ELT — Why? (read-only decision review)</summary>
+                <summary>ELT — Why?</summary>
                 <div>
                     <b>${favorable
                             ? 'FAVORABLE — ELT SAVINGS EXCEED CHURN COST'
@@ -3727,28 +4154,11 @@ Annual improvement:
                     ELT savings:
                     <b>${money(liveEltPlan.eltSavings)}</b><br><br>
 
-                    Temporary funding:
-                    <b>${fundingText}</b><br>
-
-                    Lost stock benefits:
-                    <b>${money(best.lostBenefits)}</b><br>
-
-                    Transaction fees:
-                    <b>${money(best.fees)}</b><br>
-
-                    Total churn cost:
-                    <b>${money(best.totalChurnCost)}</b><br>
-
-                    Modeled ${netAdvantage >= 0 ? 'advantage' : 'disadvantage'}:
-                    <b>${netAdvantage >= 0 ? '+' : '-'}${money(Math.abs(netAdvantage))}</b><br><br>
-
+                    
                     ${favorable
                             ? 'Temporary ELT ownership is economically favorable for this planned upgrade package.'
                             : 'Temporary ELT ownership is not economically favorable for this planned upgrade package.'
-                        }<br>
-
-                    ELT review is advisory only.
-                    Ordinary portfolio recommendations are unchanged.
+                        }
                 </div>
             </details>
         `;
@@ -3811,9 +4221,6 @@ Annual improvement:
         <details>
             <summary>Why?</summary>
             <div>
-                Planned upgrade savings:
-                <b>${money(liveEltPlan.eltSavings)}</b><br>
-
                 Lost stock benefits:
                 <b>${money(liveEltFundingReview.best.lostBenefits)}</b><br>
 
@@ -3828,15 +4235,7 @@ Annual improvement:
             </div>
         </details>
     `;
-                eltDecisionWhy = eltDecisionWhy
-                    .replace(
-                        'ELT — Why? (read-only decision review)',
-                        'ELT — Why?'
-                    )
-                    .replace(
-                        /ELT review is advisory only\.\s*Ordinary portfolio recommendations are unchanged\./g,
-                        'ELT is recommended for this planned upgrade package.'
-                    )
+
             }
             // Completed TCI stays in the dedicated bank-aware review. Partial TCI
             // participates in ordinary rebalancing outside the protected bank window.
@@ -3851,13 +4250,53 @@ Annual improvement:
                 const ownsBlock = tciSharesHeld >= required;
                 const exactDaysLeft = Math.max(0, (tciBankEvidence.maturity * 1000 - Date.now()) / 86400000);
                 const daysLeft = Math.ceil(exactDaysLeft);
-                const annualBonus = Number.isFinite(modeledBankPrincipal)
-                    ? modeledBankPrincipal * (tciBankEvidence.aprBeforeTci / 100) * 0.10
+                // Value TCI against the same bank-aware capital allocation used by
+                // the main optimizer at the next rollover. The current bank remains
+                // locked today; this forward model only determines how much principal
+                // TCI would actually boost when the next deposit is opened.
+                const rolloverCapital =
+                    liquidCash +
+                    (bankInvestmentEvidence?.hasActiveBank
+                        ? bankInvestmentEvidence.amount + bankInvestmentEvidence.profit
+                        : 0);
+                const tciSharesNeeded = Math.max(0, required - tciSharesHeld);
+                const tciAcquisitionCost = tciSharesNeeded * tciPrice;
+                const prospectiveTciOwned = ownsBlock
+                    ? owned
+                    : { ...owned, TCI: required };
+                const prospectiveTciStartingCapital =
+                    rolloverCapital - (ownsBlock ? 0 : tciAcquisitionCost);
+                const prospectiveTciPortfolio = selectedBankOpportunityWithTci
+                    ? buildStableIdealPortfolio(
+                        prospectiveTciStartingCapital,
+                        prospectiveTciOwned,
+                        byAcronym,
+                        strategicSaleLimits,
+                        strategicTarget,
+                        true,
+                        selectedBankOpportunityWithTci
+                    )
                     : null;
-                const termBonus = annualBonus === null
-                    ? null
-                    : annualBonus * tciBankEvidence.duration / 365;
-                const annualRoi = annualBonus === null ? null : annualBonus / blockValue;
+                const modeledBankPrincipal = Math.max(
+                    0,
+                    Number(prospectiveTciPortfolio?.idealPortfolio?.bankAllocation) || 0
+                );
+                const annualBonus = selectedBankOpportunityWithoutTci && modeledBankPrincipal > 0
+                    ? modeledBankPrincipal * selectedBankOpportunityWithoutTci.roi * 0.10
+                    : 0;
+                const termBonus = annualBonus * tciBankEvidence.duration / 365;
+                const annualRoi = annualBonus / blockValue;
+
+                console.log('The Brain — TCI Bank-Aware Rollover Valuation', {
+                    rolloverCapital,
+                    acquisitionCost: ownsBlock ? 0 : tciAcquisitionCost,
+                    modeledBankPrincipal,
+                    baseApr: selectedBankOpportunityWithoutTci?.apr ?? null,
+                    boostedApr: selectedBankOpportunityWithTci?.apr ?? null,
+                    annualBonus,
+                    termBonus
+                });
+
                 const integratedTciReview = ownsBlock ? evaluateTciIntegratedPortfolio({
                     owned, liquidCash, byAcronym, strategicSaleLimits, strategicTarget,
                     annualBonus, bankDaysLeft: exactDaysLeft
@@ -3879,9 +4318,6 @@ Annual improvement:
                             byAcronym,
                             v2BonusBySymbol
                         });
-
-                    const tciSharesNeeded =
-                        Math.max(0, required - tciSharesHeld);
 
                     const tciCost =
                         tciSharesNeeded * tciPrice;
@@ -4008,25 +4444,25 @@ Annual improvement:
                                 : 'REVIEW BUY vs HOLD — verify timing first';
                 tciDecisionWhy = `
                     <details>
-                        <summary>TCI — Why? (read-only decision review)</summary>
+                        <summary>TCI — Why?</summary>
                         <div>
                             <b>${decision}</b><br>
                             ${ownsBlock ? `Held: ${tciSharesHeld.toLocaleString('en-US')} shares; complete block value: ${money(blockValue)}; potential block sale proceeds after 0.1% fee: ${money(blockValue * (1 - STOCK_SALE_FEE_RATE))}.<br>`
-                        : `TCI not held as a complete block; cost to buy: ${money(blockValue)}.<br>`}
+                        : `TCI not held as a complete block; cost to complete: ${money(Math.max(0, required - tciSharesHeld) * tciPrice)}.<br>`}
                             Bank maturity: ${daysLeft} day(s); acquisition churn only inside the 8-day window, with at least 7 days for activation.<br>
-                            Modeled next bank principal: ${Number.isFinite(modeledBankPrincipal) ? money(modeledBankPrincipal) : 'unknown'}; current ${tciBankEvidence.duration}-day base APR: ${tciBankEvidence.baseApr.toFixed(2)}%; Bank Interest merits: ${tciBankEvidence.meritLevel}/10; modeled APR before TCI: ${tciBankEvidence.aprBeforeTci.toFixed(2)}%.<br>
+                            Modeled next bank principal: ${Number.isFinite(modeledBankPrincipal) ? money(modeledBankPrincipal) : 'unknown'}; best current ${tciBankEvidence.duration}-day base APR: ${tciBankEvidence.baseApr.toFixed(2)}%; Bank Interest merits: ${tciBankEvidence.meritLevel}/10; modeled APR before TCI: ${tciBankEvidence.aprBeforeTci.toFixed(2)}%.<br>
                             ${termBonus === null ? 'Next-term TCI bonus: unknown' : `Next-term TCI bonus: ${money(termBonus)}; gross annual equivalent: ${money(annualBonus)}; block ROI: ${pct(annualRoi)}`}<br>
                             ${tciFundingText ? `<b>Acquisition review:</b> ${tciFundingText}<br>` : ''}
                             ${hypotheticalChurnText}
                             <b>Next investment:</b> ${termBonus === null ? 'Potential TCI bonus cannot be estimated from current rate evidence.' : `At current rates, the modeled next bank term could add approximately ${money(termBonus)} in interest from TCI.`} Funding costs and interrupted stock benefits will be evaluated within the eight-day acquisition window. This bonus is payable at the new term’s maturity, not immediately available cash.<br>
                             ${liveTciBuyAuthorized
                         ? 'TCI acquisition has passed the live recommendation gate. Strategic Holdings controls are unchanged.'
-                        : 'TCI trade evaluations remain read-only. Strategic Holdings controls and ordinary recommendations are unchanged.'}
+                        : 'No live TCI action is authorized from the current evidence. Strategic Holdings controls are unchanged.'}
                             ${liveTciBuyPlanText ? `<b>Acquisition plan:</b> ${liveTciBuyPlanText}<br>` : ''}
                         </div>
                     </details>`;
             } else {
-                tciDecisionWhy = `<details><summary>TCI — Why? (read-only decision review)</summary><div>${tciBankError || 'Live TCI price or banking evidence unavailable.'} No TCI trade recommendation; existing optimizer unaffected.</div></details>`;
+                tciDecisionWhy = `<details><summary>TCI — Why?</summary><div>${tciBankError || 'Live TCI price or banking evidence unavailable.'} No TCI trade recommendation; existing optimizer unaffected.</div></details>`;
             }
             if (liveTciBuyPlan) {
                 const fundingText = liveTciBuyPlan.funding.length
@@ -4067,10 +4503,7 @@ Annual improvement:
                 <b>${money(liveTciBuyPlan.netAdvantage)}</b>.
             </div>
         </details>`;
-                tciDecisionWhy = tciDecisionWhy.replace(
-                    'TCI — Why? (read-only decision review)',
-                    'TCI — Why?'
-                );
+
             }
 
             if (liveTciReview && authorizeLiveTciSale(
@@ -4094,9 +4527,8 @@ Annual improvement:
                     Bank maturity is more than eight days away. Market prices may move before trades.</div></details>`;
                 // Re-label the specialist disclosure so it matches the authorized action.
                 tciDecisionWhy = tciDecisionWhy
-                    .replace('TCI — Why? (read-only decision review)', 'TCI — Why?')
                     .replace('REVIEW SELL vs HOLD — do not trade yet', 'REBALANCE AUTHORIZED — live portfolio gate passed')
-                    .replace('TCI trade evaluations remain read-only. Strategic Holdings controls and ordinary recommendations are unchanged.', 'TCI has passed the live portfolio rebalancing gate. Strategic Holdings controls are unchanged.');
+                    .replace('No live TCI action is authorized from the current evidence. Strategic Holdings controls are unchanged.', 'TCI has passed the live portfolio rebalancing gate. Strategic Holdings controls are unchanged.');
             }
 
 
@@ -4201,6 +4633,10 @@ Annual improvement:
             switch (brainDecision.action) {
                 case 'BUY':
                     adviceColor = '#9cbe64';
+                    break;
+
+                case 'DEPOSIT':
+                    adviceColor = '#6fd3ff';
                     break;
 
                 case 'REBALANCE':
@@ -4534,7 +4970,7 @@ ${createBrainHeader()}
                                     <div id="wes-elt-settings">
     <div><b>ELT — Planned Property Upgrades</b></div>
     <div>
-        The Brain reads your supported Private Islands and Castles and their installed upgrades from Torn.
+        The Brain reads your supported Private Islands, Castles, and Palaces and their installed upgrades from Torn.
         Select only the upgrades you already intend to buy; add more properties
         when one upgrade session will cover several homes.
     </div>
@@ -4671,6 +5107,7 @@ ${createBrainHeader()}
 
         const churnResult = document.getElementById('wes-churn-result');
         const churnButton = document.getElementById('wes-churn-calc');
+        let churnMarketInputs = null;
 
         const churnEsc = v => escapeBankText(v);
 
@@ -4949,7 +5386,7 @@ ${createBrainHeader()}
                 evaluateTciIntegratedPortfolio({ ...integratedBase, annualBonus: null }).status === 'MISSING_EVIDENCE');
             check('Integrated portfolio scenario rejects a partial TCI block',
                 evaluateTciIntegratedPortfolio({ ...integratedBase, owned: { TCI: 1499999 } }).status === 'NOT_ONE_BLOCK');
-            // v6.3.17: Validate the final shadow-to-recommendation gate with
+            // Validate the final shadow-to-recommendation gate with
             // the identical integrated evaluator used in the live Why? panel.
             const holdScenario = (cash) => ({
                 idealPortfolio: cash > 1000
@@ -4985,7 +5422,7 @@ ${createBrainHeader()}
                 }) === 'INSUFFICIENT_EVIDENCE');
             check('Synthetic integration never changes the live owned-share fixture',
                 integratedBase.owned.TCI === 1500000 && integratedBase.liquidCash === 10);
-            // v6.3.20: Exercise the ACTUAL live authorization gate, after the
+            // Exercise the ACTUAL live authorization gate, after the
             // integrated portfolio evaluator generates the transaction list.
             // Financial amounts are synthetic Torn dollars, never live holdings.
             const billion = 1000000000;
@@ -5053,7 +5490,7 @@ ${createBrainHeader()}
             check('Synthetic live authorization leaves test holdings unchanged',
                 liveFixture.owned.TCI === 1500000 && liveFixture.liquidCash === 50000000 &&
                 liveFixture.bankDaysLeft === 30);
-            // v6.3.21: Three isolated, realistic scenarios through production
+            // Three isolated, realistic scenarios through production
             // evaluation functions. Synthetic inputs are local to this call.
             // Neither the live portfolio nor saved settings are modified.
             const syntheticOwned = { ...liveFixture.owned };
@@ -5237,7 +5674,7 @@ ${createBrainHeader()}
                 await refreshLiveDividendValues(key);
                 const protectedStocks = Object.entries(owned).filter(([symbol, shares]) =>
                     shares > 0 && STOCKS[symbol]?.rewardType === 'benefit' && symbol !== 'TCI').map(([symbol]) => symbol);
-                const { eligible, unknown } = evaluateTemporaryBenefitFunding({
+                const { eligible, unknown } = buildTemporaryBenefitFundingCandidates({
                     owned,
                     byAcronym,
                     v2BonusBySymbol
@@ -5494,7 +5931,7 @@ ${createBrainHeader()}
                           <td>${delta > 0 ? '+' : ''}${delta}</td>
                         </tr>`;
                     })).join('');
-                    // v6.3.4: monetary equivalent of payout events, using the SAME
+                    // Monetary equivalent of payout events, using the SAME
                     // live reward valuations used by the ordinary portfolio optimizer.
                     // Event differences are horizon-boundary cashflow timing deltas,
                     // not proof that rewards are permanently forfeited.
@@ -5632,19 +6069,21 @@ ${createBrainHeader()}
 
                 const bank = moneyResponse?.data?.money?.city_bank;
                 const principal = Number(bank?.amount);
+                const profit = Number(bank?.profit);
                 const duration = Number(bank?.duration);
                 const maturity = Number(bank?.until);
                 if (!(principal > 0) || !(duration > 0) || !Number.isFinite(maturity)) {
                     throw new Error('Current bank principal, term or maturity is unavailable.');
                 }
 
-                const rateEvidence = await readProspectiveBankRateEvidence(key, duration);
+                const rateEvidence = await readProspectiveBankRateEvidence(key, null);
                 const job = jobResponse?.data?.job || null;
                 const bankLimit = getBankInvestmentLimit(job);
                 const enteredCash = num(cashInput?.value || 0);
-                const modeledPrincipal = Math.min(principal + enteredCash, bankLimit);
+                const rolloverProfit = Number.isFinite(profit) ? Math.max(0, profit) : 0;
+                const modeledPrincipal = Math.min(principal + rolloverProfit + enteredCash, bankLimit);
                 const annualBonus = modeledPrincipal * (rateEvidence.aprBeforeTci / 100) * 0.10;
-                const termBonus = annualBonus * duration / 365;
+                const termBonus = annualBonus * rateEvidence.duration / 365;
 
                 // Valuation only: fetch the same Torn stock feed and price normalizer already
                 // used by the existing optimizer. Never substitute a guessed share price.
@@ -5660,7 +6099,7 @@ ${createBrainHeader()}
                     if (Number.isFinite(tciSharePrice) && tciSharePrice > 0 &&
                         Number.isFinite(requiredShares) && requiredShares > 0) {
                         const blockCost = tciSharePrice * requiredShares;
-                        churnMarketInputs = { tciCost: blockCost, bonus: termBonus, duration, maturity };
+                        churnMarketInputs = { tciCost: blockCost, bonus: termBonus, duration: rateEvidence.duration, maturity };
                         churnResult.textContent = 'Ready. Scan your complete monetary-benefit portfolio; strategic controls are unchanged.';
                         const annualRoi = annualBonus / blockCost * 100;
                         const termRoi = termBonus / blockCost * 100;
@@ -5669,10 +6108,10 @@ ${createBrainHeader()}
                             <div><b>Live share price:</b> ${formatBankMoney(tciSharePrice)}</div>
                             <div><b>Required block:</b> ${requiredShares.toLocaleString('en-US')} shares</div>
                             <div><b>Block purchase value:</b> ${formatBankMoney(blockCost)}</div>
-                            <div><b>TCI bonus as % of block value per ${duration}-day term:</b> ${termRoi.toFixed(2)}%</div>
+                            <div><b>TCI bonus as % of block value per ${rateEvidence.duration}-day term:</b> ${termRoi.toFixed(2)}%</div>
                             <div><b>Annualized TCI bonus equivalent:</b> ${formatBankMoney(annualBonus)}</div>
                             <div><b>Annualized gross ROI on block value:</b> ${annualRoi.toFixed(2)}%</div>
-                            <div>Uses current bank rates, current Bank Interest merits, the modeled next principal, and TCI's +10% bank-interest benefit. Historical bank profit is not used.</div>
+                            <div>Uses current bank rates, current Bank Interest merits, principal plus earned profit available at rollover, and TCI's +10% bank-interest benefit.</div>
                         `;
                     }
                 } catch (priceError) {
@@ -5684,7 +6123,7 @@ ${createBrainHeader()}
                     <div><b>Entered liquid cash:</b> ${formatBankMoney(enteredCash)}</div>
                     <div><b>Next investment cap:</b> ${formatBankMoney(bankLimit)}</div>
                     <div><b>Modeled next principal:</b> ${formatBankMoney(modeledPrincipal)}</div>
-                    <div><b>Current ${duration}-day base APR:</b> ${escapeBankText(rateEvidence.baseApr.toFixed(2))}%</div>
+                    <div><b>Best current ${rateEvidence.duration}-day base APR:</b> ${escapeBankText(rateEvidence.baseApr.toFixed(2))}%</div>
                     <div><b>Bank Interest merits:</b> ${rateEvidence.meritLevel}/10</div>
                     <div><b>Modeled APR before TCI:</b> ${escapeBankText(rateEvidence.aprBeforeTci.toFixed(2))}%</div>
                     <div><b>Next-term TCI bonus:</b> ${formatBankMoney(termBonus)}</div>
