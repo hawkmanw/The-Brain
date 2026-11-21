@@ -5,7 +5,7 @@
 // @downloadURL https://raw.githubusercontent.com/hawkmanw/The-Brain/main/TheBrain.user.js
 // @homepageURL https://github.com/hawkmanw/The-Brain
 // @supportURL  https://github.com/hawkmanw/The-Brain/issues
-// @version      6.4.0
+// @version      6.4.1
 // @description A deterministic, evidence-driven investment portfolio advisor for Torn on desktop and TornPDA.
 // @author       Wesley Hawks
 // @license      MIT
@@ -937,7 +937,7 @@
         WSU: { name: 'West Side University', required: 1000000, rewardType: 'benefit', description: '10% Education Course Time Reduction' },
         WLT: { name: 'Wind Lines Travel', required: 9000000, rewardType: 'benefit', description: 'Private Jet Access' },
         YAZ: { name: 'Yazoo', required: 1000000, rewardType: 'benefit', description: 'Free Banner Advertising' },
-        BAG: { name: "Big Al's Gun Shop", required: 3000000, rewardType: 'special', description: 'Ammo Pack' }
+        BAG: { name: "Big Al's Gun Shop", required: 3000000, rewardType: 'benefit', description: 'Ammo Pack' }
     };
 
     const ELT_PROPERTY_UPGRADES = Object.freeze({
