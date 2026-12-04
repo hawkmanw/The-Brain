@@ -5,7 +5,7 @@
 // @downloadURL https://raw.githubusercontent.com/hawkmanw/The-Brain/main/TheBrain.user.js
 // @homepageURL https://github.com/hawkmanw/The-Brain
 // @supportURL  https://github.com/hawkmanw/The-Brain/issues
-// @version      6.4.1
+// @version      6.4.2
 // @description A deterministic, evidence-driven investment portfolio advisor for Torn on desktop and TornPDA.
 // @author       Wesley Hawks
 // @license      MIT
@@ -2167,8 +2167,8 @@
             `).join('');
 
             return `
-                <label>
-                    <b>${acronym}</b>
+                                    <label style="display:inline-flex; align-items:center;">
+    <b>${acronym}</b>
                     <select class="wes-strategic-sale-limit"
         data-acronym="${acronym}"
         data-max-blocks="${completed}"
@@ -4755,29 +4755,26 @@ Annual improvement:
      class="title main-title title-black top-round active"
      style="
          display:flex;
+         flex-wrap:wrap;
          justify-content:space-between;
          align-items:center;
+         height:auto !important;
      ">
 
-    <h5 id="brain-header-content" class="box-title">
+    <h5 id="brain-header-content" class="box-title"
+        style="line-height:normal;">
         \u{1F9E0} The Brain
     </h5>
 
-   <div>
-   <button id="wes-stock-run"
-    style="
-        color:white;
-    ">
-    Analyze Portfolio
-</button>
+    <div style="display:flex; align-items:center; white-space:nowrap; margin-left:auto;">
+        <button id="wes-stock-run" style="color:white;">
+            Analyze Portfolio
+        </button>
 
-<button id="brain-settings-button"
-    style="
-        color:white;
-    ">
-    \u2699\uFE0F
-</button>
-</div>
+        <button id="brain-settings-button">
+            \u2699\uFE0F
+        </button>
+    </div>
 
 </div>
 `;
@@ -4793,112 +4790,11 @@ Annual improvement:
         return box;
     }
 
-    function injectBrainResponsiveStyles() {
-        if (document.getElementById('brain-responsive-styles')) return;
 
-        const style = document.createElement('style');
-        style.id = 'brain-responsive-styles';
-        style.textContent = `
-    /* Operation Chameleon: Torn owns appearance; Brain
-       keeps only layout needed for composition. */
-
-    #wes-stock-run,
-#brain-settings-button {
-    border: 0 !important;
-    background: transparent !important;
-    box-shadow: none !important;
-    text-shadow: none !important;
-    cursor: pointer !important;
-}
-
-#wes-stock-run {
-    font-size: 14px !important;
-    font-weight: 400 !important;
-}
-
-#brain-settings-button {
-    font-size: 18px !important;
-}
-
-#wes-stock-output,
-#brain-settings-panel {
-    font-size: 1.1em;
-}
-
-#brain-header {
-    height: auto !important;
-    min-height: 34px !important;
-    align-items: flex-start !important;
-    box-sizing: border-box !important;
-    padding-top: 6px !important;
-    padding-bottom: 6px !important;
-}
-
-#brain-header-content {
-    height: auto !important;
-    min-height: 0 !important;
-    white-space: normal !important;
-    line-height: 1.1 !important;
-    margin: 0 !important;
-}
-
-#brain-header > div {
-    flex-shrink: 0;
-}
-
-            @media (max-width: 600px) and (orientation: portrait) {
-                #brain-header {
-                    display: grid !important;
-                    grid-template-columns: minmax(0, 1fr) !important;
-                    grid-template-rows: auto auto !important;
-                }
-
-                #brain-header-content {
-                    grid-column: 1 !important;
-                    grid-row: 1 !important;
-                    min-width: 0 !important;
-                }
-
-                #brain-header > div {
-                    grid-column: 1 !important;
-                    grid-row: 2 !important;
-                    display: flex !important;
-                    justify-content: flex-end !important;
-                }
-
-                #brain-settings-panel input {
-                    display: block;
-                    width: 100% !important;
-                    max-width: 100% !important;
-                    box-sizing: border-box;
-                }
-
-                #brain-strategic-sale-controls {
-                    display: grid !important;
-                    grid-template-columns: repeat(2, minmax(0, 1fr));
-                }
-
-                #brain-strategic-sale-controls label {
-                    display: grid !important;
-                    grid-template-columns: auto minmax(68px, 1fr);
-                    min-width: 0;
-                }
-
-                #brain-strategic-sale-controls select {
-                    width: 100% !important;
-                    min-width: 0;
-                    box-sizing: border-box;
-                }
-            }
-        `;
-
-        document.head.appendChild(style);
-    }
 
     function buildPanel() {
         if (document.getElementById('wes-stock-roi-box')) return;
 
-        injectBrainResponsiveStyles();
 
         const strategicSaleControls = buildStrategicSaleControls();
 
