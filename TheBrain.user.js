@@ -5,7 +5,7 @@
 // @downloadURL https://raw.githubusercontent.com/hawkmanw/The-Brain/main/TheBrain.user.js
 // @homepageURL https://github.com/hawkmanw/The-Brain
 // @supportURL  https://github.com/hawkmanw/The-Brain/issues
-// @version      6.4.2
+// @version      6.5.0
 // @description A deterministic, evidence-driven investment portfolio advisor for Torn on desktop and TornPDA.
 // @author       Wesley Hawks
 // @license      MIT
@@ -2299,6 +2299,15 @@
         return latched;
     }
 
+    function strategicProtectedShares(acronym, shares, byAcronym, saleLimits, target) {
+        if (acronym === target) return shares;
+        if (!isStrategicStock(acronym)) return 0;
+        const authorizedShares = getEligibleStrategicSaleBlocks(
+            { [acronym]: shares }, byAcronym, saleLimits || {}
+        ).reduce((total, block) => total + block.shares, 0);
+        return Math.max(0, completedStrategicTargetShares(acronym, shares) - authorizedShares);
+    }
+
     function simulateLiquidation(
         deployableCapital,
         owned,
@@ -2343,30 +2352,10 @@
             }
             let liquidatableShares = Math.max(0, shares - dynamicProtectedShares);
 
-            if (acronym === strategicTarget) {
-                // Strategic Target protection:
-                // Every currently owned share is intentionally being accumulated.
-                // Do not liquidate any of it for optimization or rebalancing.
-                liquidatableShares = 0;
-            } else if (isStrategic) {
-                const completedShares = completedStrategicTargetShares(
-                    acronym,
-                    shares
-                );
-
-                const authorizedBlocks = getEligibleStrategicSaleBlocks(
-                    { [acronym]: shares },
-                    byAcronym,
-                    strategicSaleLimits || {}
-                );
-
-                const authorizedShares = authorizedBlocks.reduce(
-                    (total, block) => total + block.shares,
-                    0
-                );
-
-                const protectedShares = Math.max(0, completedShares - authorizedShares);
-                liquidatableShares = Math.max(0, shares - protectedShares);
+            if (isStrategic || acronym === strategicTarget) {
+                liquidatableShares = Math.max(0, shares - strategicProtectedShares(
+                    acronym, shares, byAcronym, strategicSaleLimits, strategicTarget
+                ));
             }
 
             if (liquidatableShares <= 0) {
@@ -2664,6 +2653,113 @@
     }
 
 
+
+    // Advisory comparison only. Every scenario starts from the same snapshot.
+    function evaluateStrategicProtectionCosts({ startingCapital, owned, byAcronym,
+        strategicSaleLimits, strategicTarget, tciPartialProtectionActive,
+        bankOpportunity, stableIdeal }) {
+        const tickers = Object.keys(STOCKS).filter(isStrategicStock).filter(acronym =>
+            acronym === strategicTarget || strategicProtectedShares(acronym,
+                Number(owned[acronym] || 0), byAcronym, strategicSaleLimits, strategicTarget) > 0);
+        if (!tickers.length) return null;
+        const baseline = stableIdeal.idealPortfolio.yearlyIncome;
+        const unavailable = tickers.filter(acronym =>
+            !(Number.isFinite(Number(byAcronym[acronym]?.price)) && Number(byAcronym[acronym]?.price) > 0));
+        if (unavailable.length || !Number.isFinite(baseline)) return { unavailable };
+        const solve = released => {
+            const limits = { ...strategicSaleLimits };
+            released.forEach(acronym => { limits[acronym] = Number.MAX_SAFE_INTEGER; });
+            return buildStableIdealPortfolio(startingCapital, owned, byAcronym, limits,
+                released.includes(strategicTarget) ? '' : strategicTarget,
+                tciPartialProtectionActive, bankOpportunity);
+        };
+        const unrestrictedResult = solve(tickers);
+        const unrestricted = unrestrictedResult.idealPortfolio.yearlyIncome;
+        const scenarios = {};
+        const blockScenarios = {};
+        const rows = tickers.map(acronym => {
+            const scenario = tickers.length === 1 ? unrestrictedResult : solve([acronym]);
+            scenarios[acronym] = scenario;
+            const shares = Number(owned[acronym] || 0);
+            const protectedShares = strategicProtectedShares(acronym, shares,
+                byAcronym, strategicSaleLimits, strategicTarget);
+            const required = STOCKS[acronym].required;
+            const completed = completedStrategicBlockCount(acronym, shares);
+            const protectedCount = completedStrategicBlockCount(acronym, protectedShares);
+            const blocks = [];
+            const target = acronym === strategicTarget;
+            const price = Number(byAcronym[acronym].price);
+            if (protectedCount > 1) {
+                let previous = stableIdeal;
+                const steps = [];
+                const retain = count => buildStableIdealPortfolio(startingCapital, owned,
+                    byAcronym, { ...strategicSaleLimits, [acronym]: completed - count },
+                    target ? '' : strategicTarget, tciPartialProtectionActive, bankOpportunity);
+                // Separate the target commitment (including partial shares and future
+                // purchases) from completed-block protection before pricing blocks.
+                if (target) {
+                    const next = retain(protectedCount);
+                    blocks.push({
+                        label: 'Cancel target', capital: (protectedShares -
+                            targetForIncrement(required, protectedCount)) * price,
+                        annualCost: next.idealPortfolio.yearlyIncome - previous.idealPortfolio.yearlyIncome
+                    });
+                    steps.push({ label: 'Cancel target', result: next });
+                    previous = next;
+                }
+                for (let count = protectedCount; count >= 1; count--) {
+                    const next = count === 1 ? scenario : retain(count - 1);
+                    const annualCost = next.idealPortfolio.yearlyIncome - previous.idealPortfolio.yearlyIncome;
+                    blocks.push({
+                        label: `Block ${count} (${count} → ${count - 1})`,
+                        capital: blockSize(required, count) * price, annualCost
+                    });
+                    steps.push({ label: `Retain ${count - 1} blocks`, result: next });
+                    previous = next;
+                }
+                blockScenarios[acronym] = steps;
+            }
+            return {
+                acronym, capital: protectedShares * price, target, blocks,
+                annualCost: scenario.idealPortfolio.yearlyIncome - baseline
+            };
+        }).sort((a, b) => b.annualCost - a.annualCost || a.acronym.localeCompare(b.acronym));
+        if (![unrestricted, ...rows.map(row => row.annualCost), ...rows.flatMap(row => row.blocks.map(block => block.annualCost))].every(Number.isFinite))
+            return { unavailable: [] };
+        return {
+            baseline, unrestricted, annualCost: unrestricted - baseline,
+            capital: rows.reduce((total, row) => total + row.capital, 0), rows,
+            scenarios, blockScenarios, baselineResult: stableIdeal, unrestrictedResult
+        };
+    }
+
+    function renderStrategicProtectionCosts(result) {
+        if (!result) return '';
+        const signedMoney = value => value < 0 ? '-' + money(-value) : money(value);
+        return `<details>
+    <summary>Strategic Holdings — Opportunity Cost</summary>
+    ${result.unavailable ? `<div>Comparison unavailable: ${result.unavailable.length ?
+                'missing live prices for ' + result.unavailable.join(', ') : 'invalid optimizer result'}.</div>` : `
+    <div>
+        Protected strategic capital: <b>${money(result.capital)}</b><br>
+        With strategic protections: <b>${money(result.baseline)}</b>/year<br>
+        If all strategic protections were removed: <b>${money(result.unrestricted)}</b>/year<br>
+        Opportunity cost of protection: <b>${signedMoney(result.annualCost)}</b>/year.<br><br>
+        <b>Individual protection costs</b><br>
+        ${result.rows.map(row => {
+                    const blockCount = row.blocks.filter(block => block.label.startsWith('Block ')).length;
+                    const heading = `<b>${row.acronym}${blockCount > 1 ? ` (${blockCount} blocks)` : ''}${row.target ? ' (target)' : ''}</b> — ${money(row.capital)} protected · ${signedMoney(row.annualCost)}/year · ${signedMoney(row.annualCost / 365)}/day`;
+                    return row.blocks.length
+                        ? `<details><summary>${heading}</summary>${row.blocks.map(block => `<div>${block.label} · ${money(block.capital)} released · ${signedMoney(block.annualCost)}/year · ${signedMoney(block.annualCost / 365)}/day</div>`).join('')}</details>`
+                        : `<div>${heading}</div>`;
+                }).join('')}
+        <small>Block costs are sequential, highest block first. Ticker costs release the target too and are not additive. Capital counts owned shares only.</small><br>
+        ${[result.annualCost, ...result.rows.map(row => row.annualCost), ...result.rows.flatMap(row => row.blocks.map(block => block.annualCost))].some(value => value < -0.01) ?
+                '<small>A negative difference means the optimizer found less income after relaxing protection; this is a modeled result, not proof of an economic gain from protection.</small><br>' : ''}
+        Gameplay benefits are unpriced. Advisory only; not a sale recommendation.
+    </div>`}
+</details>`;
+    }
 
     /*
   ==========================================================
@@ -3294,6 +3390,7 @@
 
 
 
+            const baselineOptimizerStarted = performance.now();
             const stableIdeal = buildStableIdealPortfolio(
                 optimizerStartingCapital,
                 owned,
@@ -3303,91 +3400,15 @@
                 tciPartialProtectionActive,
                 bankOpportunity
             );
-            // Advisory only — compare the protected portfolio with a fully
-            // ROI-optimized portfolio where every strategic holding may be sold.
-            const strategicHoldingsOwned = Object.keys(STOCKS)
-                .filter(isStrategicStock)
-                .filter(acronym =>
-                    completedStrategicBlockCount(
-                        acronym,
-                        Number(owned[acronym] || 0)
-                    ) > 0
-                );
-
-            const allStrategicSaleLimits = {
-                ...strategicSaleLimits
-            };
-
-            strategicHoldingsOwned.forEach(acronym => {
-                allStrategicSaleLimits[acronym] =
-                    Number.MAX_SAFE_INTEGER;
+            const baselineOptimizerMs = performance.now() - baselineOptimizerStarted;
+            const strategicOptimizerStarted = performance.now();
+            const strategicCostResult = evaluateStrategicProtectionCosts({
+                startingCapital: optimizerStartingCapital, owned, byAcronym,
+                strategicSaleLimits, strategicTarget, tciPartialProtectionActive,
+                bankOpportunity, stableIdeal
             });
-
-            const fullyUnprotectedIdeal =
-                strategicHoldingsOwned.length
-                    ? buildStableIdealPortfolio(
-                        optimizerStartingCapital,
-                        owned,
-                        byAcronym,
-                        allStrategicSaleLimits,
-                        '',
-                        tciPartialProtectionActive,
-                        bankOpportunity
-                    )
-                    : null;
-
-            const strategicProtectionOpportunityCost =
-                fullyUnprotectedIdeal
-                    ? Math.max(
-                        0,
-                        fullyUnprotectedIdeal.idealPortfolio.yearlyIncome -
-                        stableIdeal.idealPortfolio.yearlyIncome
-                    )
-                    : 0;
-
-            const strategicProtectedCapital =
-                strategicHoldingsOwned.reduce(
-                    (total, acronym) => {
-                        const shares = completedStrategicTargetShares(
-                            acronym,
-                            Number(owned[acronym] || 0)
-                        );
-
-                        const price =
-                            Number(byAcronym[acronym]?.price || 0);
-
-                        return total + shares * price;
-                    },
-                    0
-                );
-
-            const strategicOpportunityCostWidget =
-                !strategicHoldingsOwned.length
-                    ? ''
-                    : `
-<details>
-    <summary>Strategic Holdings — Opportunity Cost</summary>
-    <div>
-        Protected strategic capital:
-        <b>${money(strategicProtectedCapital)}</b><br>
-
-        With strategic protections:
-        <b>${money(stableIdeal.idealPortfolio.yearlyIncome)}</b>/year
-        measurable investment income.<br>
-
-        If all strategic protections were removed:
-        <b>${money(fullyUnprotectedIdeal.idealPortfolio.yearlyIncome)}</b>/year
-        measurable investment income.<br>
-
-        Opportunity cost of protection:
-        <b>${money(strategicProtectionOpportunityCost)}</b>/year.<br><br>
-
-        Strategic gameplay benefits are intentionally not assigned
-        a monetary value. This comparison is advisory only; no
-        protected holding is being recommended for sale.
-    </div>
-</details>
-`;
+            const strategicOptimizerMs = performance.now() - strategicOptimizerStarted;
+            const strategicOpportunityCostWidget = renderStrategicProtectionCosts(strategicCostResult);
             const unconstrainedSaleLimits = strategicTarget
                 ? {
                     ...strategicSaleLimits,
@@ -3958,6 +3979,23 @@ Annual improvement:
             const diagnosticsHtml = apiDiagnostics.map(diagnostic =>
                 `<div>✓ ${diagnostic.label}: ${diagnostic.elapsedMs.toLocaleString()} ms</div>`
             ).join('');
+            const optimizerDiagnosticsHtml = `<div><b>Optimizer diagnostics</b></div>
+                <div>Baseline optimizer: ${baselineOptimizerMs.toFixed(1)} ms</div>
+                <div>Strategic comparisons: ${strategicOptimizerMs.toFixed(1)} ms</div>`;
+            const strategicScenarioHtml = strategicCostResult?.scenarios ? (() => {
+                const baseline = strategicCostResult.baselineResult.idealPortfolio;
+                const describe = (label, result) => {
+                    const p = result.idealPortfolio;
+                    const changes = buildNetTransactions(baseline.holdings, p.holdings, byAcronym);
+                    const format = entries => entries.map(t => `${t.acronym} ${t.shares.toLocaleString()}`).join(', ') || 'None';
+                    return `<div><b>${label}</b> — ${money(p.yearlyIncome)}/year; cash ${money(p.cashRemaining)}; bank ${money(p.bankAllocation)}; passes ${result.passes}<br>
+                        Added vs baseline: ${format(changes.buys)}<br>Removed vs baseline: ${format(changes.sells)}</div>`;
+                };
+                return `<details><summary>Strategic scenario evidence</summary>
+                    ${describe('Baseline', strategicCostResult.baselineResult)}
+                    ${strategicCostResult.rows.map(row => describe(row.acronym, strategicCostResult.scenarios[row.acronym]) + (strategicCostResult.blockScenarios[row.acronym] || []).map(step => describe(row.acronym + ' — ' + step.label, step.result)).join('')).join('')}
+                    ${describe('All released', strategicCostResult.unrestrictedResult)}</details>`;
+            })() : '';
             const pointsEvidence = rewardValueReport.evidence?.PTS;
             const pointsEvidenceHtml = pointsEvidence
                 ? `<div>
@@ -4544,6 +4582,8 @@ Annual improvement:
         <div>
             <div><b>Source diagnostics</b></div>
             ${diagnosticsHtml}
+            ${optimizerDiagnosticsHtml}
+            ${strategicScenarioHtml}
             ${pointsEvidenceHtml}
         </div>
     </details>
