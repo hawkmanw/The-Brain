@@ -5,7 +5,7 @@
 // @downloadURL https://raw.githubusercontent.com/hawkmanw/The-Brain/main/TheBrain.user.js
 // @homepageURL https://github.com/hawkmanw/The-Brain
 // @supportURL  https://github.com/hawkmanw/The-Brain/issues
-// @version      6.5.0
+// @version      6.5.1
 // @description A deterministic, evidence-driven investment portfolio advisor for Torn on desktop and TornPDA.
 // @author       Wesley Hawks
 // @license      MIT
@@ -154,6 +154,24 @@
     // TornPDA automatically replaces this placeholder with the user's API key.
     const PDA_API_KEY = '###PDA-APIKEY###';
     const CASH_STORAGE = 'wes_stock_roi_cash_v33';
+    let storageReadFailed = false;
+    const storageFailureMessage = 'Local storage is unavailable. Settings could not be verified or saved. Check browser or TornPDA storage settings and reload before analyzing.';
+    function readStoredSetting(key) {
+        try { return localStorage.getItem(key); }
+        catch (_) { storageReadFailed = true; return null; }
+    }
+    function requireStorageEvidence() {
+        if (storageReadFailed) throw new Error(storageFailureMessage);
+    }
+    function writeStoredSetting(key, value) {
+        try { localStorage.setItem(key, value); }
+        catch (_) { throw new Error(storageFailureMessage); }
+    }
+    function removeStoredSetting(key) {
+        try { localStorage.removeItem(key); }
+        catch (_) { throw new Error(storageFailureMessage); }
+    }
+
     const STRATEGIC_SALE_STORAGE = 'wes_stock_strategic_sale_blocks_v41';
     const STRATEGIC_TARGET_STORAGE = 'wes_stock_strategic_target_v61';
     const ELT_PLAN_STORAGE = 'wes_brain_elt_plans_v640';
@@ -1090,7 +1108,7 @@
 
     function getEltPlanSettings() {
         try {
-            const parsed = JSON.parse(localStorage.getItem(ELT_PLAN_STORAGE) || '[]');
+            const parsed = JSON.parse(readStoredSetting(ELT_PLAN_STORAGE) || '[]');
             if (!Array.isArray(parsed)) return [];
             return parsed
                 .map(entry => ({
@@ -1114,7 +1132,7 @@
                     : []
             }))
             .filter(entry => Number.isFinite(entry.propertyId) && entry.propertyId > 0);
-        localStorage.setItem(ELT_PLAN_STORAGE, JSON.stringify(normalized));
+        writeStoredSetting(ELT_PLAN_STORAGE, JSON.stringify(normalized));
         return normalized;
     }
 
@@ -2061,7 +2079,7 @@
     // benefit stocks The Brain may consider selling during optimization.
     // ============================================================================
     function getStrategicTarget() {
-        const saved = localStorage.getItem(STRATEGIC_TARGET_STORAGE) || '';
+        const saved = readStoredSetting(STRATEGIC_TARGET_STORAGE) || '';
 
         return isStrategicTargetOption(saved) ? saved : '';
     }
@@ -2071,11 +2089,11 @@
         const target = select?.value || '';
 
         if (target && isStrategicTargetOption(target)) {
-            localStorage.setItem(STRATEGIC_TARGET_STORAGE, target);
+            writeStoredSetting(STRATEGIC_TARGET_STORAGE, target);
             return target;
         }
 
-        localStorage.removeItem(STRATEGIC_TARGET_STORAGE);
+        removeStoredSetting(STRATEGIC_TARGET_STORAGE);
         return '';
     }
     function buildStrategicTargetControl() {
@@ -2107,7 +2125,7 @@
     function getStrategicSaleLimits() {
         try {
             const saved = JSON.parse(
-                localStorage.getItem(STRATEGIC_SALE_STORAGE) || '{}'
+                readStoredSetting(STRATEGIC_SALE_STORAGE) || '{}'
             );
 
             return saved && typeof saved === 'object'
@@ -2132,7 +2150,7 @@
                 );
             });
 
-        localStorage.setItem(STRATEGIC_SALE_STORAGE, JSON.stringify(limits));
+        writeStoredSetting(STRATEGIC_SALE_STORAGE, JSON.stringify(limits));
         return limits;
     }
 
@@ -2275,7 +2293,8 @@
     // Portfolio comparison and rebalance recommendations are handled separately.
     // ============================================================================
     function resolveTciPartialProtection(tciBankEvidence) {
-        let latched = localStorage.getItem(TCI_PARTIAL_PROTECTION_STORAGE) === 'yes';
+        let latched = readStoredSetting(TCI_PARTIAL_PROTECTION_STORAGE) === 'yes';
+        requireStorageEvidence();
 
         if (tciBankEvidence) {
             const daysToMaturity = Math.max(
@@ -2287,12 +2306,12 @@
                 // The acquisition window has opened. Keep partial TCI protected even
                 // through the collect/reinvest gap when no active bank term is returned.
                 latched = true;
-                localStorage.setItem(TCI_PARTIAL_PROTECTION_STORAGE, 'yes');
+                writeStoredSetting(TCI_PARTIAL_PROTECTION_STORAGE, 'yes');
             } else if (latched) {
                 // A live bank term more than eight days from maturity is API evidence
                 // that the new investment has been made. Protection can end.
                 latched = false;
-                localStorage.removeItem(TCI_PARTIAL_PROTECTION_STORAGE);
+                removeStoredSetting(TCI_PARTIAL_PROTECTION_STORAGE);
             }
         }
 
@@ -2964,38 +2983,27 @@
         analysisInProgress = true;
         const startedAt = performance.now();
         let finalButtonState = 'retry';
-        setAnalyzeButton('thinking');
-
-        const manualKey = document.getElementById('wes-stock-key')?.value.trim() || '';
-        const tornPdaKey = !/^###.*###$/.test(PDA_API_KEY) ? PDA_API_KEY.trim() : '';
-        const key = getAvailableApiKey();
-        const liquidCash = num(document.getElementById('wes-stock-cash').value);
-
-        if (!key) {
-            renderApiKeyRequired();
-            analysisInProgress = false;
-            updateApiKeyGate();
-            return;
-        }
-
-        if (!tornPdaKey && manualKey) {
-            localStorage.setItem(KEY_STORAGE, manualKey);
-        }
-        localStorage.setItem(CASH_STORAGE, String(liquidCash));
-
-        const strategicSaleLimits = saveStrategicSaleLimits();
-        const strategicTarget = saveStrategicTarget();
-        activeThinkingStage = -1;
-        setAnalysisProgress('Connecting to Torn...', 0);
-        const settingsPanel =
-            document.getElementById('brain-settings-panel');
-
-        if (settingsPanel) {
-            settingsPanel.style.display = 'none';
-        }
-        const outputPanel = document.getElementById('wes-stock-output');
-        if (outputPanel) outputPanel.style.display = '';
         try {
+            setAnalyzeButton('thinking');
+            const settingsPanel = document.getElementById('brain-settings-panel');
+            if (settingsPanel) settingsPanel.style.display = 'none';
+            const outputPanel = document.getElementById('wes-stock-output');
+            if (outputPanel) outputPanel.style.display = '';
+            const manualKey = document.getElementById('wes-stock-key')?.value.trim() || '';
+            const key = getAvailableApiKey();
+            requireStorageEvidence();
+            const liquidCash = num(document.getElementById('wes-stock-cash').value);
+            if (!key) {
+                renderApiKeyRequired();
+                finalButtonState = 'idle';
+                return;
+            }
+            if (manualKey) writeStoredSetting(KEY_STORAGE, manualKey);
+            writeStoredSetting(CASH_STORAGE, String(liquidCash));
+            const strategicSaleLimits = saveStrategicSaleLimits();
+            const strategicTarget = saveStrategicTarget();
+            activeThinkingStage = -1;
+            setAnalysisProgress('Connecting to Torn...', 0);
             setAnalysisProgress('Retrieving live reward prices...', 1);
             const rewardValueReport = await refreshLiveDividendValues(key);
 
@@ -4732,9 +4740,9 @@ Annual improvement:
     function getAvailableApiKey() {
         const tornPdaKey = !/^###.*###$/.test(PDA_API_KEY) ? PDA_API_KEY.trim() : '';
         const manualKey = document.getElementById('wes-stock-key')?.value.trim()
-            || localStorage.getItem(KEY_STORAGE)?.trim()
+            || readStoredSetting(KEY_STORAGE)?.trim()
             || '';
-        return tornPdaKey || manualKey;
+        return manualKey || tornPdaKey;
     }
 
     function hasUsableApiKey() {
@@ -4768,6 +4776,11 @@ Annual improvement:
         if (!button) return;
         const ready = hasUsableApiKey();
         button.style.display = ready ? '' : 'none';
+        if (storageReadFailed) {
+            setAnalyzeButton('idle');
+            out(storageFailureMessage);
+            return;
+        }
         if (!analysisInProgress) {
             setAnalyzeButton('idle');
             ready ? renderReadyToAnalyze() : renderApiKeyRequired();
@@ -4779,8 +4792,9 @@ Annual improvement:
             isStrategicStock(acronym) &&
             completedIncrementCount(STOCKS[acronym].required, owned?.[acronym] || 0) > 0
         );
-        if (!hasCandidates || localStorage.getItem(FIRST_SCAN_NOTICE_STORAGE) === 'shown') return '';
-        localStorage.setItem(FIRST_SCAN_NOTICE_STORAGE, 'shown');
+        if (!hasCandidates || readStoredSetting(FIRST_SCAN_NOTICE_STORAGE) === 'shown') return '';
+        requireStorageEvidence();
+        writeStoredSetting(FIRST_SCAN_NOTICE_STORAGE, 'shown');
         return `
             <div>
                 <b>Analysis complete.</b><br>
@@ -4859,14 +4873,20 @@ ${createBrainHeader()}
                         type="password"
                         placeholder="Paste Torn API key"><br>
                     <div>
-                        Your API key is stored locally and is never shared.
-                        Supports Limited or Custom API keys.
-                        Custom key permissions:
-• Sensitive data → unchecked
-• User → basic, job, properties, merits, money, stocks
-• Market → pointsmarket
-• Torn → items, stocks, bank
-                    </div>
+    Your API key is stored locally and is never shared.
+    Uses your TornPDA API key if none is supplied.<br>
+    <a href="https://www.torn.com/preferences.php#tab=api?step=addNewKey&amp;title=The%20Brain&amp;user=basic,job,properties,merits,money,stocks&amp;market=pointsmarket&amp;torn=items,stocks,bank"
+        target="_blank"
+        rel="noopener noreferrer"
+        style="color: var(--default-blue-color);">Create Custom Key</a>
+    <details>
+        <summary>Custom key permissions</summary>
+        • Sensitive data → unchecked<br>
+        • User → basic, job, properties, merits, money, stocks<br>
+        • Market → pointsmarket<br>
+        • Torn → items, stocks, bank
+    </details>
+</div>
                             <input id="wes-stock-cash"
                                 type="text"
                                 placeholder="Deployable Capital"><br>
@@ -4943,6 +4963,7 @@ ${createBrainHeader()}
                                         </div>
                                     </div>
 
+                                    <div id="wes-settings-status" role="status"></div>
                                     <button class="torn-btn" id="wes-stock-save">
                                         Save Settings
                                     </button>
@@ -4978,8 +4999,8 @@ ${createBrainHeader()}
         cashInput.addEventListener('blur', normalizeCashInput);
         cashInput.addEventListener('change', normalizeCashInput);
         const keyInput = document.getElementById('wes-stock-key');
-        const savedCash = localStorage.getItem(CASH_STORAGE) || '';
-        const savedKey = localStorage.getItem(KEY_STORAGE) || '';
+        const savedCash = readStoredSetting(CASH_STORAGE) || '';
+        const savedKey = readStoredSetting(KEY_STORAGE) || '';
         if (savedCash) cashInput.value = Number(savedCash).toLocaleString('en-US');
         if (savedKey) keyInput.value = savedKey;
         const eltPlannerHost = document.getElementById('wes-elt-property-plans');
@@ -6117,7 +6138,6 @@ ${createBrainHeader()}
         });
         const strategicTargetSelect = document.getElementById('wes-strategic-target');
         strategicTargetSelect?.addEventListener('change', () => {
-            saveStrategicTarget();
             run();
         });
         document.getElementById('brain-settings-button').onclick = () => {
@@ -6135,29 +6155,36 @@ ${createBrainHeader()}
         };
 
         document.getElementById('wes-stock-save').onclick = () => {
-            const key =
-                document.getElementById('wes-stock-key').value.trim();
+            const status = document.getElementById('wes-settings-status');
+            try {
+                requireStorageEvidence();
+                if (status) status.textContent = '';
+                const key =
+                    document.getElementById('wes-stock-key').value.trim();
 
-            const cash =
-                document.getElementById('wes-stock-cash')
-                    .value
-                    .replace(/,/g, '')
-                    .trim();
+                const cash =
+                    document.getElementById('wes-stock-cash')
+                        .value
+                        .replace(/,/g, '')
+                        .trim();
 
-            if (key) localStorage.setItem(KEY_STORAGE, key);
-            else localStorage.removeItem(KEY_STORAGE);
-            localStorage.setItem(CASH_STORAGE, cash);
+                if (key) writeStoredSetting(KEY_STORAGE, key);
+                else removeStoredSetting(KEY_STORAGE);
+                writeStoredSetting(CASH_STORAGE, cash);
 
-            saveStrategicSaleLimits();
-            saveStrategicTarget();
-            saveEltPlanSettings(collectEltPlannerRows());
-            updateApiKeyGate();
-            out(hasUsableApiKey()
-                ? 'Settings saved. The Brain is ready to analyze your current holdings.'
-                : 'Settings saved. An API key is required before I can analyze your portfolio.');
+                saveStrategicSaleLimits();
+                saveStrategicTarget();
+                saveEltPlanSettings(collectEltPlannerRows());
+                updateApiKeyGate();
+                out(hasUsableApiKey()
+                    ? 'Settings saved. The Brain is ready to analyze your current holdings.'
+                    : 'Settings saved. An API key is required before I can analyze your portfolio.');
 
-            // Close the settings panel using the existing toggle.
-            document.getElementById('brain-settings-button')?.click();
+                // Close the settings panel using the existing toggle.
+                document.getElementById('brain-settings-button')?.click();
+            } catch (_) {
+                if (status) status.textContent = 'Settings were not fully saved. ' + storageFailureMessage;
+            }
         };
 
         document.getElementById('wes-stock-run').onclick = run;
